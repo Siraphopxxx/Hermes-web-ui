@@ -1,0 +1,27 @@
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: build/Dockerfile
+    ports:
+      - "3000:3000"
+    env_file:
+      - ../backend/.env
+    environment:
+      DB_PATH: /data/hermes.db
+    volumes:
+      - hermes_backend_data:/data
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: build/Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  hermes_backend_data:

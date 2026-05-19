@@ -1,0 +1,56 @@
+<div class="message-bubble" [class.user]="message().role === 'user'" [class.assistant]="message().role === 'assistant'">
+  <div class="message-avatar">
+    <i [class]="message().role === 'user' ? 'pi pi-user' : 'pi pi-sparkles'"></i>
+  </div>
+  <div class="message-content">
+    <div class="message-role">{{ message().role === 'user' ? 'You' : 'Hermes AI' }}</div>
+    
+    @if (message().toolProgress?.length) {
+      <div class="tool-progress-container">
+        @for (tool of message().toolProgress; track $index) {
+          <div class="tool-badge">
+            <span class="emoji">{{ tool.emoji }}</span>
+            <span class="label">{{ tool.label }}</span>
+          </div>
+        }
+      </div>
+    }
+
+    @if (message().reasoning) {
+      <details class="reasoning-details">
+        <summary><i class="pi pi-bolt"></i> Thinking Process</summary>
+        <div class="reasoning-content markdown-body" [innerHTML]="message().reasoning | markdown"></div>
+      </details>
+    }
+
+    <div class="message-text markdown-body" [innerHTML]="message().content | markdown"></div>
+    @if (message().isStreaming) {
+      <span class="typing-cursor">█</span>
+    }
+
+    <!-- Message Footer (Actions & Stats) -->
+    @if (!message().isStreaming && message().role === 'assistant') {
+      <div class="message-footer">
+        <button class="action-btn" (click)="copyToClipboard()" title="คัดลอกข้อความ">
+          <i class="pi" [ngClass]="copied ? 'pi-check text-green-400' : 'pi-copy'"></i>
+          <span>{{ copied ? 'Copied!' : 'Copy' }}</span>
+        </button>
+        
+        @if (message().latencyMs || message().tokenUsage) {
+          <div class="message-stats">
+            @if (message().latencyMs) {
+              <span class="stat-item" title="เวลาประมวลผล"><i class="pi pi-bolt"></i> {{ (message().latencyMs! / 1000).toFixed(1) }}s</span>
+            }
+            @if (message().tokenUsage) {
+              <span class="stat-item" title="Token Usage">
+                <i class="pi pi-chart-bar"></i> 
+                {{ message().tokenUsage?.total | number }} tokens 
+                (In: {{ message().tokenUsage?.input | number }} | Out: {{ message().tokenUsage?.output | number }})
+              </span>
+            }
+          </div>
+        }
+      </div>
+    }
+  </div>
+</div>

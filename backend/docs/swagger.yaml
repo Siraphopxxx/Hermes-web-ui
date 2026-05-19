@@ -1,0 +1,138 @@
+basePath: /
+definitions:
+  hermes-backend_internal_adapter_handler_dto.ChatRequest:
+    properties:
+      history:
+        items:
+          additionalProperties:
+            type: string
+          type: object
+        type: array
+      message:
+        minLength: 1
+        type: string
+    required:
+    - message
+    type: object
+  hermes-backend_internal_adapter_handler_dto.ChatResponse:
+    properties:
+      reply:
+        type: string
+    type: object
+  hermes-backend_pkg_response.APIResponse:
+    properties:
+      data: {}
+      error:
+        type: string
+      success:
+        type: boolean
+    type: object
+host: localhost:3000
+info:
+  contact: {}
+  description: Backend API for the Hermes Agent Web UI. Provides chat endpoints that
+    communicate with the Hermes AI Agent via the OpenAI-compatible Responses API.
+  title: Hermes Web UI API
+  version: "1.0"
+paths:
+  /api/chat:
+    post:
+      consumes:
+      - application/json
+      description: Sends a message to Hermes AI and returns the full response at once.
+      parameters:
+      - description: Chat request payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/hermes-backend_internal_adapter_handler_dto.ChatRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/hermes-backend_internal_adapter_handler_dto.ChatResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+      summary: Send a chat message (non-streaming)
+      tags:
+      - Chat
+  /api/chat/stream:
+    post:
+      consumes:
+      - application/json
+      description: 'Sends a message to Hermes AI and returns the response as a Server-Sent
+        Events stream. Events include: response.output_text.delta (main text), response.reasoning.delta
+        (thinking process), hermes.tool.progress (tool usage), and response.completed
+        (stats).'
+      parameters:
+      - description: Chat request payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/hermes-backend_internal_adapter_handler_dto.ChatRequest'
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: SSE event stream
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+      summary: Stream a chat message (SSE)
+      tags:
+      - Chat
+  /api/health:
+    get:
+      description: Returns the health status of the API server.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+      summary: Health check
+      tags:
+      - Health
+  /api/health/hermes:
+    get:
+      description: Checks if the Hermes AI Agent gateway is reachable and responding.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/hermes-backend_pkg_response.APIResponse'
+      summary: Hermes Agent health check
+      tags:
+      - Health
+schemes:
+- http
+swagger: "2.0"

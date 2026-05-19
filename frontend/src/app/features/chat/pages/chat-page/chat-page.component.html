@@ -1,0 +1,987 @@
+<div
+  class="main-layout"
+  [class.sidebar-hidden]="sidebarCollapsed"
+  [class.monitor-hidden]="!store.orchestrationEnabled()"
+  [class.monitor-collapsed]="store.orchestrationEnabled() && monitorCollapsed"
+  [class.resizing-agents]="isResizingAgents"
+  [class.resizing-sidebar]="isResizingSidebar"
+  [class.resizing-monitor]="isResizingMonitor"
+  [style.--sidebar-width]="sidebarWidth + 'px'"
+  [style.--monitor-width]="monitorWidth + 'px'"
+>
+  <aside class="sidebar" #sidebarPanel>
+    @if (!sidebarCollapsed) {
+      <div
+        class="sidebar-width-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        tabindex="0"
+        title="Resize sidebar"
+        (pointerdown)="startSidebarResize($event)"
+        (keydown)="onSidebarResizeKeydown($event)"
+      >
+        <span></span>
+      </div>
+    }
+
+    <div class="sidebar-top">
+      <div class="sidebar-top-main">
+        <div>
+          <div class="app-name">Hermes</div>
+          <div class="app-caption">Agent workspace</div>
+        </div>
+        <button
+          pButton
+          icon="pi pi-bars"
+          class="icon-btn sidebar-toggle"
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          (click)="toggleSidebar()"
+        ></button>
+      </div>
+
+    </div>
+
+    <section
+      class="agents-section"
+      #agentsSection
+      [class.collapsed]="agentsCollapsed"
+      [style.height.px]="agentsCollapsed ? agentsCollapsedHeight : agentSectionHeight"
+    >
+      <div class="agent-list-header">
+        <div class="agent-title-group">
+          <div class="sidebar-label">Agents ({{ store.agents().length }})</div>
+        </div>
+        <div class="agent-header-actions">
+          <button
+            pButton
+            [icon]="agentsCollapsed ? 'pi pi-angle-down' : 'pi pi-angle-up'"
+            class="icon-btn"
+            [title]="agentsCollapsed ? 'Expand agents' : 'Collapse agents'"
+            [attr.aria-label]="agentsCollapsed ? 'Expand agents' : 'Collapse agents'"
+            (click)="toggleAgentsCollapsed()"
+          ></button>
+        </div>
+      </div>
+
+      <div class="top-orchestration">
+        <button
+          type="button"
+          class="orchestration-switch"
+          [class.active]="store.orchestrationEnabled()"
+          (click)="toggleOrchestration()"
+        >
+          <span class="switch-icon">
+            <i class="pi" [ngClass]="store.orchestrationEnabled() ? 'pi-sitemap' : 'pi-arrow-right-arrow-left'"></i>
+          </span>
+          <span class="switch-copy">
+            <span class="switch-title">{{ store.orchestrationEnabled() ? 'Team' : 'Direct' }}</span>
+          </span>
+          <span class="switch-pill">{{ store.orchestrationEnabled() ? 'On' : 'Off' }}</span>
+        </button>
+
+        <label class="sidebar-policy-select">
+          <span>Policy</span>
+          <select
+            [ngModel]="store.orchestrationMode()"
+            (ngModelChange)="setOrchestrationPolicyMode($event)"
+            [disabled]="!store.orchestrationEnabled()"
+          >
+            @for (mode of orchestrationModes; track mode.value) {
+              <option [value]="mode.value">{{ mode.label }}</option>
+            }
+          </select>
+        </label>
+      </div>
+
+      @if (!agentsCollapsed) {
+        <button
+          type="button"
+          class="new-chat-btn add-agent-btn"
+          aria-label="Add Agent"
+          title="Add Agent"
+          (click)="openCreateAgent()"
+        >
+          <i class="pi pi-plus"></i>
+          <span>Add Agent</span>
+        </button>
+      }
+
+      <div class="agent-list">
+      @for (agent of store.agents(); track agent.id) {
+        <div
+          class="agent-item"
+          [class.active]="store.selectedAgentId() === agent.id"
+          [class.dragging]="draggingAgentId === agent.id"
+          [class.drag-over]="dragOverAgentId === agent.id"
+          (click)="selectAgent(agent.id)"
+          (dragover)="onAgentDragOver($event, agent.id)"
+          (dragleave)="onAgentDragLeave(agent.id)"
+          (drop)="dropAgent($event, agent.id)"
+        >
+          <button
+            type="button"
+            class="agent-drag-handle"
+            draggable="true"
+            title="Drag to reorder"
+            aria-label="Drag to reorder agent"
+            (click)="$event.stopPropagation()"
+            (dragstart)="startAgentDrag($event, agent.id)"
+            (dragend)="endAgentDrag()"
+          >
+            <i class="pi pi-bars"></i>
+          </button>
+          <span class="agent-avatar" [class.online]="agent.status === 'online'">
+            <i class="pi" [ngClass]="agent.role === 'coder' ? 'pi-code' : (agent.role === 'researcher' ? 'pi-search' : (agent.role === 'reviewer' ? 'pi-check-circle' : 'pi-user'))"></i>
+          </span>
+          <span class="agent-copy">
+            <span class="agent-name">{{ agent.name }}</span>
+            <span class="agent-meta">{{ agent.role || 'agent' }} · {{ agent.status }}</span>
+          </span>
+          <span class="agent-actions">
+            <button
+              pButton
+              icon="pi pi-sync"
+              class="row-icon"
+              [class.is-spinning]="healthCheckingAgentId === agent.id"
+              title="Check health"
+              (click)="checkAgentHealth($event, agent)"
+            ></button>
+            <button
+              pButton
+              icon="pi pi-pencil"
+              class="row-icon"
+              title="Edit agent"
+              (click)="openEditAgent($event, agent)"
+            ></button>
+          </span>
+        </div>
+      } @empty {
+        <div class="empty-note">ยังไม่มี Agent</div>
+      }
+      </div>
+    </section>
+
+    @if (!agentsCollapsed) {
+      <div
+        class="sidebar-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize agents list"
+        tabindex="0"
+        title="Resize agents list"
+        (pointerdown)="startAgentResize($event)"
+        (keydown)="onAgentResizeKeydown($event)"
+      >
+        <span></span>
+      </div>
+    }
+
+    <div class="sidebar-actions">
+      <button
+        type="button"
+        class="new-chat-btn"
+        (click)="newChat()"
+      >
+        <i class="pi pi-plus"></i>
+        <span>New Chat</span>
+      </button>
+    </div>
+
+    <section class="conversations-list">
+      <div class="sidebar-label">Recent Chats</div>
+      @for (conv of store.conversations(); track conv.id) {
+        <div
+          class="conversation-item"
+          role="button"
+          tabindex="0"
+          [class.active]="store.activeConversationId() === conv.id"
+          (click)="loadChat(conv.id)"
+          (keydown.enter)="loadChat(conv.id)"
+        >
+          <i class="pi pi-comment"></i>
+          @if (editingConversationId === conv.id) {
+            <input
+              id="conversation-title-editor"
+              class="conversation-title-editor"
+              style="width: 100%; min-width: 0; border: 1px solid var(--border-color); border-radius: 7px; background: var(--surface-ground); color: var(--text-color); font: inherit; font-size: 0.86rem; padding: 5px 7px; outline: none"
+              [(ngModel)]="editingConversationTitle"
+              maxlength="120"
+              aria-label="Chat title"
+              (click)="$event.stopPropagation()"
+              (blur)="saveConversationTitle($event, conv.id)"
+              (keydown)="onConversationTitleKeydown($event, conv.id)"
+            />
+          } @else {
+            <span
+              class="title"
+              title="Double click to rename"
+              (dblclick)="startRenameConversation($event, conv)"
+            >{{ conv.title }}</span>
+          }
+          <span class="agent-actions">
+            <button
+              pButton
+              type="button"
+              icon="pi pi-pencil"
+              class="row-icon"
+              title="Rename chat"
+              (keydown)="$event.stopPropagation()"
+              (click)="startRenameConversation($event, conv)"
+            ></button>
+            <button
+              pButton
+              type="button"
+              icon="pi pi-trash"
+              class="row-icon"
+              title="Delete chat"
+              (keydown)="$event.stopPropagation()"
+              (click)="deleteChat($event, conv.id)"
+            ></button>
+          </span>
+        </div>
+      } @empty {
+        <div class="empty-note">ไม่มีประวัติการแชท</div>
+      }
+    </section>
+  </aside>
+
+  @if (sidebarCollapsed) {
+    <button
+      type="button"
+      style="position: fixed; inset: 0 auto 0 0; width: 44px; z-index: 920; border: 0; border-right: 1px solid var(--border-color); background: var(--surface-card); color: var(--text-color-secondary); cursor: pointer; display: flex; align-items: flex-start; justify-content: center; padding-top: 18px; box-sizing: border-box"
+      title="Open sidebar"
+      aria-label="Open sidebar"
+      (click)="toggleSidebar()"
+    >
+      <i class="pi pi-bars"></i>
+    </button>
+  }
+
+  <main class="chat-container">
+    <header class="chat-header">
+      <div class="header-left">
+        <div class="active-agent">
+          <div class="active-title">{{ store.selectedAgent()?.name || 'Hermes AI' }}</div>
+          <div class="active-meta">
+            <span>{{ store.selectedAgent()?.role || 'default' }}</span>
+            @if (store.selectedAgent()?.status) {
+              <span class="status-dot" [class.online]="store.selectedAgent()?.status === 'online'"></span>
+              <span>{{ store.selectedAgent()?.status }}</span>
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          pButton
+          [icon]="themeService.isDarkMode() ? 'pi pi-sun' : 'pi pi-moon'"
+          class="icon-btn"
+          (click)="themeService.toggle()"
+          [title]="themeService.isDarkMode() ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+        ></button>
+      </div>
+    </header>
+
+    <div class="monitor-timeline-wrap">
+    <div class="messages-area" #messagesContainer (scroll)="onChatScroll($event)">
+      @if (!store.hasMessages()) {
+        <div class="empty-state">
+          <div class="empty-icon">
+            <i class="pi pi-sparkles"></i>
+          </div>
+          <h2>เริ่มคุยกับ Hermes</h2>
+          <p>เลือก Agent ด้านซ้าย แล้วพิมพ์งานที่ต้องการได้เลย</p>
+          <div class="suggestions">
+            <button class="suggestion-chip" (click)="userInput = 'อธิบาย Docker ให้หน่อย'; sendMessage()">
+              <i class="pi pi-box"></i> อธิบาย Docker
+            </button>
+            <button class="suggestion-chip" (click)="userInput = 'เขียนโค้ด Python Hello World'; sendMessage()">
+              <i class="pi pi-code"></i> เขียนโค้ด Python
+            </button>
+            <button class="suggestion-chip" (click)="userInput = 'ช่วยวางแผนงานนี้ให้หน่อย'; sendMessage()">
+              <i class="pi pi-sitemap"></i> วางแผนงาน
+            </button>
+          </div>
+        </div>
+      }
+
+      @for (msg of store.messages(); track msg.id) {
+        <app-message-bubble [message]="msg" />
+      }
+    </div>
+    @if (!chatPinnedToLatest && store.hasMessages()) {
+      <button
+        type="button"
+        class="timeline-jump-latest"
+        title="Jump to latest message"
+        aria-label="Jump to latest message"
+        (click)="jumpChatToLatest()"
+      >
+        <i class="pi pi-arrow-down"></i>
+      </button>
+    }
+    </div>
+
+    <div class="input-area">
+      <div class="input-wrapper">
+        <textarea
+          pInputTextarea
+          [(ngModel)]="userInput"
+          placeholder="พิมพ์ข้อความ..."
+          [rows]="1"
+          [autoResize]="true"
+          (keydown)="onKeyDown($event)"
+          [disabled]="store.isLoading()"
+          class="chat-input"
+          id="chat-input"
+        ></textarea>
+        @if (!store.isLoading()) {
+          <button
+            pButton
+            icon="pi pi-send"
+            [disabled]="!userInput.trim()"
+            (click)="sendMessage()"
+            class="send-button"
+            id="send-button"
+          ></button>
+        } @else {
+          <button
+            pButton
+            icon="pi pi-stop"
+            severity="danger"
+            (click)="stopGenerating()"
+            class="stop-button"
+            id="stop-button"
+          ></button>
+        }
+      </div>
+      <div class="input-hint">Enter เพื่อส่ง · Shift+Enter เพื่อขึ้นบรรทัดใหม่</div>
+    </div>
+  </main>
+
+  @if (store.orchestrationEnabled()) {
+  <aside class="monitor-panel">
+    @if (!monitorCollapsed) {
+      <div
+        class="monitor-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize team monitor"
+        tabindex="0"
+        title="Resize Team Monitor"
+        (pointerdown)="startMonitorResize($event)"
+        (keydown)="onMonitorResizeKeydown($event)"
+      >
+        <span></span>
+      </div>
+    }
+
+    @if (monitorCollapsed) {
+      <button
+        type="button"
+        class="monitor-rail-toggle"
+        title="Open Team Monitor"
+        aria-label="Open Team Monitor"
+        (click)="toggleMonitorCollapsed()"
+      >
+        <i class="pi pi-angle-left"></i>
+        <span>Team Monitor</span>
+      </button>
+    } @else {
+    <div class="monitor-header">
+      <div>
+        <div class="monitor-title">Team Monitor</div>
+        <div class="monitor-caption">Parent handoffs and specialist returns</div>
+      </div>
+      <div class="monitor-actions">
+        <button
+          pButton
+          icon="pi pi-eraser"
+          class="icon-btn"
+          title="Clear monitor"
+          (click)="clearMonitor()"
+        ></button>
+        <button
+          pButton
+          icon="pi pi-angle-right"
+          class="icon-btn"
+          title="Collapse monitor"
+          aria-label="Collapse Team Monitor"
+          (click)="toggleMonitorCollapsed()"
+        ></button>
+      </div>
+    </div>
+
+      <div class="monitor-view-toggle" aria-label="Monitor view">
+        <button
+          type="button"
+          [class.active]="monitorView === 'timeline'"
+          (click)="setMonitorView('timeline')"
+          title="Timeline view"
+        >
+          <i class="pi pi-list"></i>
+          <span>Time</span>
+        </button>
+        <button
+          type="button"
+          [class.active]="monitorView === 'chart'"
+          (click)="setMonitorView('chart')"
+          title="Spider chart view"
+        >
+          <i class="pi pi-share-alt"></i>
+          <span>Chart</span>
+        </button>
+        <button
+          type="button"
+          [class.active]="monitorView === 'workspace'"
+          (click)="setMonitorView('workspace')"
+          title="Shared workspace view"
+        >
+          <i class="pi pi-database"></i>
+          <span>Work</span>
+        </button>
+        <button
+          type="button"
+          [class.active]="monitorView === 'jobs'"
+          (click)="setMonitorView('jobs')"
+          title="Job control view"
+        >
+          <i class="pi pi-clock"></i>
+          <span>Jobs</span>
+        </button>
+      </div>
+
+      @if (store.monitorError(); as monitorError) {
+        <div class="monitor-status error">
+          <i class="pi pi-exclamation-triangle"></i>
+          <span>{{ monitorError }}</span>
+        </div>
+      } @else if (store.monitorLoading()) {
+        <div class="monitor-status">
+          <i class="pi pi-spin pi-spinner"></i>
+          <span>Syncing monitor</span>
+        </div>
+      }
+
+    @if (monitorView === 'timeline') {
+      <div class="monitor-timeline-wrap">
+      <div class="monitor-timeline" #timelineContainer (scroll)="onTimelineScroll($event)">
+        @for (event of store.orchestrationEvents(); track event.id) {
+          <article class="monitor-event" [class]="event.status">
+            <div class="event-rail">
+              <span class="event-dot">
+                @if (event.kind === 'planning') {
+                  <i class="pi pi-compass"></i>
+                } @else if (event.kind === 'handoff') {
+                  <i class="pi pi-send"></i>
+                } @else if (event.kind === 'result') {
+                  <i class="pi pi-reply"></i>
+                } @else if (event.kind === 'synthesis') {
+                  <i class="pi pi-sitemap"></i>
+                } @else if (event.kind === 'fallback') {
+                  <i class="pi pi-exclamation-triangle"></i>
+                } @else {
+                  <i class="pi pi-circle"></i>
+                }
+              </span>
+            </div>
+
+            <div class="event-card">
+              <div class="event-topline">
+                <span class="event-kind">{{ event.round ? 'round ' + event.round + ' · ' : '' }}{{ event.kind }}</span>
+                <span class="event-status">{{ event.status }}</span>
+              </div>
+              <div class="event-label">{{ event.label }}</div>
+
+              @if (event.from_agent || event.to_agent) {
+                <div class="event-route">
+                  <span>{{ event.from_agent || 'Parent' }}</span>
+                  @if (event.to_agent) {
+                    <i class="pi pi-arrow-right"></i>
+                    <span>{{ event.to_agent }}</span>
+                  }
+                </div>
+              }
+
+              @if (event.to_role) {
+                <div class="event-role">{{ event.to_role }}</div>
+              }
+
+              @if (event.detail) {
+                <div class="event-detail">{{ event.detail }}</div>
+              }
+
+              <time>{{ event.timestamp | date:'HH:mm:ss' }}</time>
+            </div>
+          </article>
+        } @empty {
+          <div class="monitor-empty">
+            <i class="pi pi-sitemap"></i>
+            <p>ยังไม่มี handoff</p>
+            <span>เปิด Team Mode แล้วส่งข้อความ ระบบจะแสดงว่าตัวแม่แจกงานให้ Agent ไหน และรับผลกลับมาตอนไหน</span>
+          </div>
+        }
+      </div>
+      @if (!timelinePinnedToLatest && store.orchestrationEvents().length) {
+        <button
+          type="button"
+          class="timeline-jump-latest"
+          title="Jump to latest event"
+          aria-label="Jump to latest event"
+          (click)="jumpTimelineToLatest()"
+        >
+          <i class="pi pi-arrow-down"></i>
+        </button>
+      }
+      </div>
+    } @else if (monitorView === 'chart') {
+      <div class="monitor-graph">
+        @let graph = monitorGraph();
+        @if (graph.edges.length || graph.nodes.length > 1) {
+          <div class="graph-toolbar" aria-label="Chart zoom controls">
+            <button type="button" (click)="zoomGraph(-0.2)" title="Zoom out">
+              <i class="pi pi-minus"></i>
+            </button>
+            <button type="button" (click)="resetGraphZoom()" title="Reset zoom">
+              {{ (graphZoom * 100).toFixed(0) }}%
+            </button>
+            <button type="button" (click)="zoomGraph(0.2)" title="Zoom in">
+              <i class="pi pi-plus"></i>
+            </button>
+          </div>
+
+          <svg
+            class="spider-chart"
+            [attr.viewBox]="graphViewBox(graph.layout)"
+            role="img"
+            aria-label="Team mode spider chart"
+            (wheel)="onGraphWheel($event)"
+            (click)="clearSelectedMonitorNode()"
+          >
+            <defs>
+              <marker id="spiderArrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" class="graph-arrow"></path>
+              </marker>
+              <radialGradient id="spiderNodeGlow" cx="50%" cy="45%" r="60%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.32"></stop>
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0"></stop>
+              </radialGradient>
+            </defs>
+
+            <g class="graph-grid" aria-hidden="true">
+              @for (ring of graph.layout.rings; track ring) {
+                <circle [attr.cx]="graph.layout.center" [attr.cy]="graph.layout.center" [attr.r]="ring"></circle>
+              }
+              <line
+                [attr.x1]="graph.layout.padding"
+                [attr.y1]="graph.layout.center"
+                [attr.x2]="graph.layout.size - graph.layout.padding"
+                [attr.y2]="graph.layout.center"
+              ></line>
+              <line
+                [attr.x1]="graph.layout.center"
+                [attr.y1]="graph.layout.padding"
+                [attr.x2]="graph.layout.center"
+                [attr.y2]="graph.layout.size - graph.layout.padding"
+              ></line>
+            </g>
+
+            @for (edge of graph.edges; track edge.id) {
+              <line
+                class="graph-edge"
+                  [class.error-edge]="edge.status === 'error'"
+                  [class.running-edge]="edge.status === 'running'"
+                  [class.queued-edge]="edge.status === 'queued'"
+                  [class.cancelled-edge]="edge.status === 'cancelled'"
+                [attr.x1]="edge.x1"
+                [attr.y1]="edge.y1"
+                [attr.x2]="edge.x2"
+                [attr.y2]="edge.y2"
+                marker-end="url(#spiderArrow)"
+              >
+                <title>{{ edge.from }} → {{ edge.to }} · {{ edge.label }}</title>
+              </line>
+            }
+
+            @for (node of graph.nodes; track node.id) {
+              <g
+                class="graph-node"
+                [class.hub-node]="node.isHub"
+                [class.queued-node]="node.status === 'queued'"
+                [class.running-node]="node.status === 'running'"
+                [class.done-node]="node.status === 'done'"
+                [class.error-node]="node.status === 'error'"
+                [class.cancelled-node]="node.status === 'cancelled'"
+                [class.selected-node]="selectedMonitorNodeId === node.id"
+                [attr.transform]="'translate(' + node.x + ' ' + node.y + ')'"
+                (click)="$event.stopPropagation(); selectMonitorNode(node.id)"
+              >
+                <circle r="15" class="node-glow"></circle>
+                <circle r="12" class="node-ring"></circle>
+                <circle r="8.6" class="node-core"></circle>
+                <text class="node-initials" y="2.2">{{ node.shortName }}</text>
+                <text class="node-label" y="22">{{ node.name }}</text>
+                <title>{{ node.name }} · {{ node.role }} · {{ node.status }}</title>
+              </g>
+            }
+          </svg>
+
+          @let selectedNode = selectedGraphNode(graph.nodes);
+          @if (selectedNode) {
+            <div class="graph-popup">
+              <button type="button" class="graph-popup-close" title="Close" (click)="clearSelectedMonitorNode()">
+                <i class="pi pi-times"></i>
+              </button>
+              <div class="graph-popup-title">{{ selectedNode.name }}</div>
+              <div class="graph-popup-meta">{{ selectedNode.role }} ยท {{ selectedNode.status }}</div>
+              @if (selectedMonitorNodeEvents().length) {
+                <div class="graph-popup-events">
+                  @for (event of selectedMonitorNodeEvents(); track event.id) {
+                    <div>
+                      <strong>{{ event.kind }} ยท {{ event.status }}</strong>
+                      <span>{{ event.label }}</span>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <p>No recent events for this node.</p>
+              }
+            </div>
+          }
+
+          <div class="graph-summary">
+            <span><i class="pi pi-circle-fill"></i> {{ graph.nodes.length }} agents</span>
+            <span><i class="pi pi-arrow-right"></i> {{ graph.edges.length }} active calls</span>
+          </div>
+
+          @if (false) {
+            <div class="graph-detail">
+              @for (event of selectedMonitorNodeEvents(); track event.id) {
+                <div>
+                  <strong>{{ event.kind }} · {{ event.status }}</strong>
+                  <span>{{ event.label }}</span>
+                </div>
+              }
+            </div>
+          }
+        } @else {
+          <div class="monitor-empty">
+            <i class="pi pi-share-alt"></i>
+            <p>ยังไม่มี chart</p>
+            <span>เมื่อตัวแม่เรียก Agent อื่น เส้นเชื่อมจะแสดงตรงนี้</span>
+          </div>
+        }
+      </div>
+    } @else if (monitorView === 'jobs') {
+      <div class="workspace-panel">
+        <article class="workspace-entry">
+          <div class="workspace-entry-top">
+            <span class="workspace-agent">
+              <i class="pi pi-server"></i>
+              Jobs ({{ store.orchestrationJobs().length }})
+            </span>
+            <span class="agent-actions">
+              <button
+                pButton
+                icon="pi pi-refresh"
+                class="row-icon"
+                title="Refresh jobs"
+                (click)="refreshOrchestrationJobs()"
+              ></button>
+              <button
+                pButton
+                icon="pi pi-history"
+                class="row-icon"
+                title="Load replay"
+                (click)="refreshOrchestrationReplay()"
+              ></button>
+            </span>
+          </div>
+          @if (store.orchestrationMetrics(); as metrics) {
+            <div class="workspace-meta">
+              <span>active {{ metrics.active_jobs }}</span>
+              <span>queued {{ jobStatusCount('queued') }}</span>
+              <span>running {{ jobStatusCount('running') }}</span>
+              <span>done {{ metrics.completed_jobs }}</span>
+              <span>failed {{ metrics.failed_jobs }}</span>
+            </div>
+            <div class="workspace-content">
+              Success {{ successRatePercent() }} / avg {{ formatDuration(metrics.average_duration_ms) }} / queue {{ metrics.queue_depth }} / calls today {{ metrics.total_calls_today }} / tokens {{ totalTokenUsage() }}
+            </div>
+          } @else {
+            <div class="workspace-content">Queued, running, paused, cancelled, and replayable orchestration work for this chat.</div>
+          }
+        </article>
+
+        @if (topAgentUsage().length) {
+          <article class="workspace-entry">
+            <div class="workspace-entry-top">
+              <span class="workspace-agent">
+                <i class="pi pi-chart-line"></i>
+                Usage today
+              </span>
+              <span class="workspace-status">{{ totalTokenUsage() }} tokens</span>
+            </div>
+            @for (usage of topAgentUsage(); track usage.id) {
+              <div class="workspace-meta">
+                <span>{{ agentNameById(usage.agent_id) }}</span>
+                <span>{{ usage.calls_day }} calls</span>
+                <span>{{ agentUsageTokens(usage) }} tokens</span>
+                <span>{{ usage.calls_minute }}/min</span>
+              </div>
+            }
+          </article>
+        }
+
+        @for (job of store.orchestrationJobs(); track job.id) {
+          <article class="workspace-entry" [class.error]="job.status === 'failed' || job.status === 'cancelled'">
+            <div class="workspace-entry-top">
+              <span class="workspace-agent">
+                <i class="pi" [ngClass]="job.status === 'running' ? 'pi-spin pi-spinner' : (job.status === 'paused' ? 'pi-pause' : (job.status === 'completed' ? 'pi-check-circle' : 'pi-circle'))"></i>
+                {{ job.mode }} / {{ job.status }}
+              </span>
+              <span class="workspace-status">{{ job.attempts }}/{{ job.max_attempts }}</span>
+            </div>
+
+            <div class="workspace-label">{{ job.id }}</div>
+            <div class="workspace-meta">
+              <span>agent {{ job.agent_id }}</span>
+              <span>{{ job.created_at | date:'HH:mm:ss' }}</span>
+              @if (job.completed_at) {
+                <span>done {{ job.completed_at | date:'HH:mm:ss' }}</span>
+              }
+            </div>
+            <div class="workspace-content">{{ jobPreview(job) }}</div>
+
+            <div class="agent-actions">
+              @if (canPauseJob(job)) {
+                <button pButton icon="pi pi-pause" class="row-icon" title="Pause job" (click)="controlJob(job, 'pause')"></button>
+              }
+              @if (canResumeJob(job)) {
+                <button pButton icon="pi pi-play" class="row-icon" title="Resume job" (click)="controlJob(job, 'resume')"></button>
+              }
+              @if (canCancelJob(job)) {
+                <button pButton icon="pi pi-times" class="row-icon" title="Cancel job" (click)="controlJob(job, 'cancel')"></button>
+              }
+              @if (canRetryJob(job)) {
+                <button pButton icon="pi pi-refresh" class="row-icon" title="Retry job" (click)="controlJob(job, 'retry')"></button>
+              }
+            </div>
+          </article>
+        } @empty {
+          <div class="monitor-empty">
+            <i class="pi pi-clock"></i>
+            <p>No jobs yet</p>
+            <span>Open Team Mode and send a message, then orchestration jobs will appear here.</span>
+          </div>
+        }
+      </div>
+    } @else {
+      <div class="workspace-panel">
+        @for (entry of blackboardEntries(); track entry.id) {
+          <article class="workspace-entry" [class.error]="entry.status === 'error'">
+            <div class="workspace-entry-top">
+              <span class="workspace-agent">
+                <i class="pi" [ngClass]="entry.role === 'coder' ? 'pi-code' : (entry.role === 'researcher' ? 'pi-search' : (entry.role === 'reviewer' ? 'pi-check-circle' : 'pi-user'))"></i>
+                {{ entry.agent_name || entry.key }}
+              </span>
+              <span class="workspace-status">{{ entry.status }}</span>
+            </div>
+            <div class="workspace-label">{{ entry.label || entry.key }}</div>
+            @if (entry.role || entry.round) {
+              <div class="workspace-meta">
+                @if (entry.category) {
+                  <span>{{ entry.category }}</span>
+                }
+                @if (entry.role) {
+                  <span>{{ entry.role }}</span>
+                }
+                @if (entry.round) {
+                  <span>round {{ entry.round }}</span>
+                }
+              </div>
+            }
+            <div class="workspace-content">{{ entry.content }}</div>
+            <time>{{ entry.timestamp | date:'HH:mm:ss' }}</time>
+          </article>
+        } @empty {
+          <div class="monitor-empty">
+            <i class="pi pi-database"></i>
+            <p>No workspace entries yet</p>
+            <span>When agents finish work, their results will be written here for the next agents and the parent to read.</span>
+          </div>
+        }
+      </div>
+    }
+    }
+  </aside>
+  }
+
+  @if (agentFormOpen) {
+    <div class="agent-dialog-backdrop" (click)="closeAgentForm()">
+      <form class="agent-dialog" (click)="$event.stopPropagation()" (ngSubmit)="saveAgent()">
+        <div class="dialog-header">
+          <div>
+            <h2>{{ editingAgentId ? 'Edit Agent' : 'Add Agent' }}</h2>
+            <p>ลงทะเบียน Hermes endpoint ที่จะให้ workspace เรียกใช้งาน</p>
+          </div>
+          <button pButton type="button" icon="pi pi-times" class="icon-btn" (click)="closeAgentForm()"></button>
+        </div>
+
+        <div class="dialog-grid">
+          <label>
+            <span>Name</span>
+            <input name="agentName" [(ngModel)]="agentDraft.name" placeholder="Agent / Coder / Researcher" />
+          </label>
+          <label>
+            <span>Role</span>
+            <input name="agentRole" [(ngModel)]="agentDraft.role" list="agentRoleOptions" placeholder="coder, researcher, reviewer, planner..." />
+            <datalist id="agentRoleOptions">
+              <option value="general"></option>
+              <option value="orchestrator"></option>
+              <option value="planner"></option>
+              <option value="coder"></option>
+              <option value="frontend"></option>
+              <option value="backend"></option>
+              <option value="researcher"></option>
+              <option value="reviewer"></option>
+              <option value="qa"></option>
+              <option value="security"></option>
+              <option value="architect"></option>
+              <option value="designer"></option>
+              <option value="writer"></option>
+              <option value="analyst"></option>
+            </datalist>
+          </label>
+        </div>
+
+        <label>
+          <span>URL</span>
+          <input name="agentUrl" [(ngModel)]="agentDraft.url" placeholder="http://127.0.0.1:8642" />
+        </label>
+
+        <div class="dialog-grid">
+          <label>
+            <span>Model</span>
+            <input name="agentModel" [(ngModel)]="agentDraft.model" placeholder="hermes-agent" />
+          </label>
+          <label>
+            <span>API Key</span>
+            <input name="agentApiKey" [(ngModel)]="agentDraft.api_key" type="password" placeholder="Leave blank to keep existing" />
+          </label>
+        </div>
+
+        <label>
+          <span>Description</span>
+          <textarea name="agentDescription" [(ngModel)]="agentDraft.description" rows="3" placeholder="What this agent is best at"></textarea>
+        </label>
+
+        <div class="dialog-grid">
+          <label>
+            <span>Capabilities</span>
+            <input name="agentCapabilities" [(ngModel)]="agentDraft.capabilities" placeholder="code, review, react, research" />
+          </label>
+          <label>
+            <span>Delegation</span>
+            <select name="agentDelegationPolicy" [(ngModel)]="agentDraft.delegation_policy">
+              <option value="auto">auto</option>
+              <option value="disabled">disabled</option>
+            </select>
+          </label>
+        </div>
+
+        <label>
+          <span>Allowed callees</span>
+          <details style="position: relative">
+            <summary style="list-style: none; cursor: pointer; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-ground); color: var(--text-color); font: inherit; font-size: 0.92rem; padding: 10px 11px; display: flex; align-items: center; justify-content: space-between; gap: 12px">
+              <span>{{ allowedCalleeSummary() }}</span>
+              <i class="pi pi-chevron-down"></i>
+            </summary>
+            <div style="position: absolute; inset: calc(100% + 6px) 0 auto 0; z-index: 5; display: grid; gap: 8px; max-height: 220px; overflow: auto; padding: 10px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-card); box-shadow: var(--panel-shadow)">
+              <div class="dialog-actions">
+                <small>{{ selectedCalleeCount() }}/{{ allowedCalleeOptions().length }} selected</small>
+                <span class="dialog-spacer"></span>
+                <button pButton type="button" label="All" class="p-button-text" (click)="selectAllCallees()"></button>
+                <button pButton type="button" label="None" class="p-button-text" (click)="clearAllowedCallees()"></button>
+              </div>
+              @for (callee of allowedCalleeOptions(); track callee.id) {
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    [checked]="isCalleeAllowed(callee.id)"
+                    (change)="setAllowedCallee(callee.id, $any($event.target).checked)"
+                  />
+                  <span>{{ callee.name }} · {{ callee.role || 'agent' }}</span>
+                </label>
+              } @empty {
+                <div class="empty-note">No other agents yet</div>
+              }
+            </div>
+          </details>
+        </label>
+
+        <div class="dialog-actions">
+          <label>
+            <span>Limits</span>
+            <small>Defaults: depth 3 · child 2 · parallel 2 · timeout 90s</small>
+          </label>
+          <span class="dialog-spacer"></span>
+          <button pButton type="button" label="Reset defaults" class="p-button-text" (click)="resetAgentLimits()"></button>
+        </div>
+
+        <div class="dialog-grid four-cols">
+          <label>
+            <span>Depth</span>
+            <input name="agentMaxDepth" [(ngModel)]="agentDraft.max_depth" type="number" min="1" [max]="agentLimitMaximums.max_depth" />
+          </label>
+          <label>
+            <span>Child calls</span>
+            <input name="agentMaxChildCalls" [(ngModel)]="agentDraft.max_child_calls" type="number" min="1" [max]="agentLimitMaximums.max_child_calls" />
+          </label>
+          <label>
+            <span>Parallel</span>
+            <input name="agentMaxParallelCalls" [(ngModel)]="agentDraft.max_parallel_calls" type="number" min="1" [max]="agentLimitMaximums.max_parallel_calls" />
+          </label>
+          <label>
+            <span>Timeout</span>
+            <input name="agentTimeoutSeconds" [(ngModel)]="agentDraft.timeout_seconds" type="number" min="1" />
+          </label>
+        </div>
+
+        <div class="dialog-grid four-cols">
+          <label>
+            <span>Calls/min</span>
+            <input name="agentMaxCallsPerMinute" [(ngModel)]="agentDraft.max_calls_per_minute" type="number" min="1" />
+          </label>
+          <label>
+            <span>Calls/day</span>
+            <input name="agentMaxCallsPerDay" [(ngModel)]="agentDraft.max_calls_per_day" type="number" min="1" />
+          </label>
+          <label>
+            <span>Tokens/day</span>
+            <input name="agentMaxTokensPerDay" [(ngModel)]="agentDraft.max_tokens_per_day" type="number" min="1" />
+          </label>
+        </div>
+
+        <div class="dialog-actions">
+          @if (editingAgent) {
+            <button
+              pButton
+              type="button"
+              icon="pi pi-trash"
+              label="Delete"
+              class="p-button-text p-button-danger"
+              (click)="deleteAgent($event, editingAgent)"
+            ></button>
+          }
+          <span class="dialog-spacer"></span>
+          <button pButton type="button" label="Cancel" class="p-button-text" (click)="closeAgentForm()"></button>
+          <button pButton type="submit" [label]="isSavingAgent ? 'Saving...' : 'Save Agent'" [disabled]="isSavingAgent"></button>
+        </div>
+      </form>
+    </div>
+  }
+</div>
