@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,6 +127,36 @@ func TestDependenciesSatisfied(t *testing.T) {
 	}
 	if dependenciesSatisfied([]string{"a", "c"}, completed) {
 		t.Fatal("expected dependencies not to be satisfied")
+	}
+}
+
+func TestFormatBlackboardSnapshotKeepsLargeResearchOutput(t *testing.T) {
+	research := strings.Repeat("scientist row; ", 900) + "rank 100 complete"
+	got := formatBlackboardSnapshot([]blackboardEntry{
+		{
+			AgentName: "Researcher",
+			Role:      "researcher",
+			Label:     "research_notes",
+			Content:   research,
+			Status:    "done",
+		},
+	})
+
+	if !strings.Contains(got, "rank 100 complete") {
+		t.Fatalf("blackboard snapshot was truncated too aggressively, length=%d", len(got))
+	}
+}
+
+func TestFormatHandoffDetailIncludesSharedWorkspace(t *testing.T) {
+	got := formatHandoffDetail("make a page", orchestrationTask{
+		Purpose: "build page",
+		Prompt:  "use research results",
+	}, "- Researcher / research_notes [done]:\nrank 100 complete")
+
+	for _, want := range []string{"Original user request:", "Shared workspace:", "rank 100 complete", "Delegated purpose:", "Task:"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("handoff detail missing %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -258,7 +290,7 @@ func TestPauseResumeQueuedOrchestrationJob(t *testing.T) {
 	}
 }
 
-func TestDAGDoesNotRunDependentTaskAfterDependencyFailure(t *testing.T) {
+func TestDAGRunsDependentTaskWithDependencyFailureContext(t *testing.T) {
 	uc, convRepo, agentRepo, _, _ := newOrchestrationTestHarness(t, "")
 
 	failingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -267,9 +299,11 @@ func TestDAGDoesNotRunDependentTaskAfterDependencyFailure(t *testing.T) {
 	defer failingServer.Close()
 
 	dependentCalled := false
+	dependentSawWarning := false
 	dependentServer := newHermesTestServer(func(input string) string {
 		dependentCalled = true
-		return "dependent should not run"
+		dependentSawWarning = strings.Contains(input, "Dependency warning")
+		return "dependent continued with fallback context"
 	})
 	defer dependentServer.Close()
 
@@ -293,11 +327,94 @@ func TestDAGDoesNotRunDependentTaskAfterDependencyFailure(t *testing.T) {
 		{ID: "second", AgentID: second.ID, Purpose: "depends on first", Prompt: "should not run", DependsOn: []string{"first"}},
 	}, 1, map[string]bool{}, runtime, 1)
 
-	if dependentCalled {
-		t.Fatal("dependent task ran even though its dependency failed")
+	if !dependentCalled {
+		t.Fatal("dependent task did not run with degraded dependency context")
 	}
-	if len(results) != 1 || results[0].TaskID != "first" || results[0].Status != "error" {
-		t.Fatalf("results = %#v, want only failed first task", results)
+	if !dependentSawWarning {
+		t.Fatal("dependent task did not receive dependency warning")
+	}
+	if len(results) != 2 || results[0].TaskID != "first" || results[0].Status != "error" || results[1].TaskID != "second" || results[1].Status != "done" {
+		t.Fatalf("results = %#v, want failed first plus completed dependent task", results)
+	}
+}
+
+func TestDAGSkipsReviewerWhenDependencyFailed(t *testing.T) {
+	uc, convRepo, agentRepo, _, _ := newOrchestrationTestHarness(t, "")
+
+	failingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failingServer.Close()
+
+	reviewerCalled := false
+	reviewerServer := newHermesTestServer(func(input string) string {
+		reviewerCalled = true
+		return "review should not run"
+	})
+	defer reviewerServer.Close()
+
+	now := time.Now()
+	hub := entity.Agent{ID: "hub-review-skip", Name: "Hub", URL: failingServer.URL, Model: "test", Role: "orchestrator", IsHub: true, CreatedAt: now, UpdatedAt: now}
+	coder := entity.Agent{ID: "coder-fails", Name: "Coder", URL: failingServer.URL, Model: "test", Role: "coder", DelegationPolicy: "disabled", CreatedAt: now, UpdatedAt: now}
+	reviewer := entity.Agent{ID: "reviewer-skip", Name: "Reviewer", URL: reviewerServer.URL, Model: "test", Role: "reviewer", DelegationPolicy: "disabled", CreatedAt: now, UpdatedAt: now}
+	for _, agent := range []entity.Agent{hub, coder, reviewer} {
+		if err := agentRepo.CreateAgent(&agent); err != nil {
+			t.Fatalf("create agent %s: %v", agent.Name, err)
+		}
+	}
+	convID := "conv-review-skip"
+	if err := convRepo.CreateConversation(&entity.Conversation{ID: convID, AgentID: hub.ID, Title: "review-skip", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+
+	runtime := &orchestrationRuntime{ctx: context.Background(), jobID: "job-review-skip"}
+	results := uc.runDAGAgentTasks(convID, nil, 1, runtime.jobID, "Hub", []entity.Agent{coder, reviewer}, "do work", []orchestrationTask{
+		{ID: "code", AgentID: coder.ID, Purpose: "create code", Prompt: "code"},
+		{ID: "review", AgentID: reviewer.ID, Purpose: "review coder output", Prompt: "review code quality", DependsOn: []string{"code"}},
+	}, 1, map[string]bool{}, runtime, 1)
+
+	if reviewerCalled {
+		t.Fatal("reviewer ran even though its required coder dependency failed")
+	}
+	if len(results) != 2 || results[0].TaskID != "code" || results[0].Status != "error" || results[1].TaskID != "review" || results[1].Status != "skipped" {
+		t.Fatalf("results = %#v, want failed code plus skipped review", results)
+	}
+}
+
+func TestNestedCallPlanningFailureFallsBackToDirectTask(t *testing.T) {
+	uc, _, _, _, _ := newOrchestrationTestHarness(t, "")
+	aiService := &planningFallbackAIService{}
+	analyst := entity.Agent{ID: "analyst", Name: "Analyst", Role: "analyst", Model: "test"}
+	helper := entity.Agent{ID: "reviewer", Name: "Reviewer", Role: "reviewer", Model: "test"}
+	runtime := &orchestrationRuntime{ctx: context.Background(), jobID: "job-fallback"}
+
+	output, err := uc.runAgentWithNestedCalls(
+		"conv-fallback",
+		nil,
+		1,
+		"call-fallback",
+		"root",
+		"Hub",
+		aiService,
+		analyst,
+		[]entity.Agent{helper},
+		"make a landing page",
+		orchestrationTask{ID: "analyze", AgentID: analyst.ID, Purpose: "Analyze workspace data", Prompt: "Use workspace data"},
+		1,
+		map[string]bool{analyst.ID: true},
+		runtime,
+	)
+	if err != nil {
+		t.Fatalf("runAgentWithNestedCalls returned error: %v", err)
+	}
+	if output != "direct result" {
+		t.Fatalf("output = %q, want direct fallback result", output)
+	}
+	if aiService.calls != 3 {
+		t.Fatalf("calls = %d, want 2 planning attempts plus 1 direct fallback", aiService.calls)
+	}
+	if !strings.Contains(aiService.lastInput, "Delegated purpose:") || !strings.Contains(aiService.lastInput, "Task:") {
+		t.Fatalf("direct fallback did not receive direct task prompt:\n%s", aiService.lastInput)
 	}
 }
 
@@ -347,16 +464,16 @@ func TestPipelineRunsIndependentTasksInPlanOrder(t *testing.T) {
 	}
 }
 
-func TestRetryCleansPreviousAttemptTrace(t *testing.T) {
+func TestRetryPreservesPreviousAttemptTrace(t *testing.T) {
 	uc, convRepo, agentRepo, taskRepo, orchestrationRepo := newOrchestrationTestHarness(t, "")
 
 	now := time.Now()
-	hub := entity.Agent{ID: "hub-retry-clean", Name: "Hub", URL: "http://example.test", Model: "test", Role: "orchestrator", IsHub: true, CreatedAt: now, UpdatedAt: now}
+	hub := entity.Agent{ID: "hub-retry-preserve", Name: "Hub", URL: "http://example.test", Model: "test", Role: "orchestrator", IsHub: true, CreatedAt: now, UpdatedAt: now}
 	if err := agentRepo.CreateAgent(&hub); err != nil {
 		t.Fatalf("create hub: %v", err)
 	}
-	convID := "conv-retry-clean"
-	if err := convRepo.CreateConversation(&entity.Conversation{ID: convID, AgentID: hub.ID, Title: "retry-clean", CreatedAt: now, UpdatedAt: now}); err != nil {
+	convID := "conv-retry-preserve"
+	if err := convRepo.CreateConversation(&entity.Conversation{ID: convID, AgentID: hub.ID, Title: "retry-preserve", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
 	requestJSON, err := marshalJobRequest(hub.ID, "parallel", []map[string]string{{"role": "user", "content": "retry"}})
@@ -364,7 +481,7 @@ func TestRetryCleansPreviousAttemptTrace(t *testing.T) {
 		t.Fatalf("marshal request: %v", err)
 	}
 	job := &entity.OrchestrationJob{
-		ID:             "job-retry-clean",
+		ID:             "job-retry-preserve",
 		ConversationID: convID,
 		AgentID:        hub.ID,
 		Mode:           "parallel",
@@ -398,8 +515,8 @@ func TestRetryCleansPreviousAttemptTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get tasks: %v", err)
 	}
-	if len(tasks) != 0 {
-		t.Fatalf("tasks after retry cleanup = %#v, want none", tasks)
+	if len(tasks) != 3 {
+		t.Fatalf("tasks after retry = %#v, want previous attempt trace preserved", tasks)
 	}
 }
 
@@ -556,6 +673,37 @@ func newHermesTestServer(reply func(input string) string) *httptest.Server {
 			}},
 		})
 	}))
+}
+
+type planningFallbackAIService struct {
+	calls     int
+	lastInput string
+}
+
+func (s *planningFallbackAIService) SendMessage(messages []map[string]string) (string, error) {
+	return s.SendMessageContext(context.Background(), messages)
+}
+
+func (s *planningFallbackAIService) SendMessageContext(ctx context.Context, messages []map[string]string) (string, error) {
+	s.calls++
+	var joined strings.Builder
+	for _, message := range messages {
+		joined.WriteString(message["content"])
+		joined.WriteString("\n")
+	}
+	s.lastInput = joined.String()
+	if s.calls <= 2 {
+		return "", errors.New("planning unavailable")
+	}
+	return "direct result", nil
+}
+
+func (s *planningFallbackAIService) StreamMessage(messages []map[string]string) (io.ReadCloser, error) {
+	return s.StreamMessageContext(context.Background(), messages)
+}
+
+func (s *planningFallbackAIService) StreamMessageContext(ctx context.Context, messages []map[string]string) (io.ReadCloser, error) {
+	return nil, errors.New("stream unsupported")
 }
 
 func containsAll(value string, parts ...string) bool {

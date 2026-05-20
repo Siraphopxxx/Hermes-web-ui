@@ -68,6 +68,13 @@ interface ActiveMonitorCall {
   toRole?: string;
 }
 
+interface MonitorDetailModal {
+  title: string;
+  subtitle?: string;
+  content: string;
+  sizeLabel: string;
+}
+
 @Component({
   selector: 'app-chat-page',
   standalone: true,
@@ -104,6 +111,7 @@ export class ChatPageComponent {
   timelinePinnedToLatest = true;
   graphZoom = 1;
   selectedMonitorNodeId: string | null = null;
+  monitorDetail: MonitorDetailModal | null = null;
   draggingAgentId: string | null = null;
   dragOverAgentId: string | null = null;
   private readonly agentSectionHeightStorageKey = 'hermes.agentSectionHeight';
@@ -1019,6 +1027,51 @@ export class ChatPageComponent {
     return job.last_error || job.result || 'No result yet.';
   }
 
+  eventFullDetail(event: OrchestrationEvent): string {
+    return event.full_detail || event.detail || '';
+  }
+
+  outputLengthLabel(preview?: string, full?: string): string {
+    const previewLength = (preview || '').length;
+    const fullLength = (full || preview || '').length;
+    if (fullLength <= previewLength) {
+      return `${fullLength} chars`;
+    }
+    return `preview ${previewLength} / full ${fullLength} chars`;
+  }
+
+  openMonitorDetail(title: string, content?: string, subtitle?: string): void {
+    const cleanContent = (content || '').trim();
+    if (!cleanContent) {
+      return;
+    }
+
+    this.monitorDetail = {
+      title,
+      subtitle,
+      content: cleanContent,
+      sizeLabel: `${cleanContent.length} chars`,
+    };
+  }
+
+  closeMonitorDetail(): void {
+    this.monitorDetail = null;
+  }
+
+  copyMonitorText(content?: string): void {
+    const text = (content || '').trim();
+    if (!text) {
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => this.copyTextFallback(text));
+      return;
+    }
+
+    this.copyTextFallback(text);
+  }
+
   saveAdminToken(): void {
     if (typeof localStorage === 'undefined') {
       return;
@@ -1079,7 +1132,7 @@ export class ChatPageComponent {
 
   zoomGraph(delta: number): void {
     const nextZoom = this.graphZoom + delta;
-    this.graphZoom = Math.min(3.2, Math.max(0.35, Number(nextZoom.toFixed(2))));
+    this.graphZoom = Math.min(4, Math.max(0.2, Number(nextZoom.toFixed(2))));
   }
 
   resetGraphZoom(): void {
@@ -1257,11 +1310,12 @@ export class ChatPageComponent {
 
   private createGraphLayout(handoffs: ActiveMonitorCall[], centerId: string): MonitorGraphLayout {
     const depth = Math.max(1, this.maxGraphDepth(centerId, handoffs));
-    const firstRadius = 30;
-    const ringGap = 30;
-    const padding = 26;
+    const nodeCount = Math.max(1, handoffs.length + 1);
+    const firstRadius = nodeCount > 8 ? 56 : 48;
+    const ringGap = nodeCount > 8 ? 60 : 54;
+    const padding = 60;
     const maxRadius = firstRadius + (depth - 1) * ringGap;
-    const size = Math.max(140, Math.ceil((maxRadius + padding) * 2));
+    const size = Math.max(220, Math.ceil((maxRadius + padding) * 2));
     const ringCount = Math.max(3, depth);
     const rings = Array.from({ length: ringCount }, (_, index) => Math.round((maxRadius * (index + 1)) / ringCount));
 
@@ -1452,6 +1506,21 @@ export class ChatPageComponent {
   private isScrollNearBottom(container: HTMLElement): boolean {
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
     return distanceFromBottom <= this.timelineAutoScrollThreshold;
+  }
+
+  private copyTextFallback(text: string): void {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand('copy');
+    } finally {
+      document.body.removeChild(textarea);
+    }
   }
 
   private createEmptyAgentDraft(): CreateAgentRequest {

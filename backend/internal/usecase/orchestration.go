@@ -39,6 +39,7 @@ type agentCallPlan struct {
 }
 
 type specialistResult struct {
+	AgentID    string
 	AgentName  string
 	Role       string
 	Purpose    string
@@ -62,7 +63,20 @@ type monitorEvent struct {
 	ToRole       string `json:"to_role,omitempty"`
 	Label        string `json:"label"`
 	Detail       string `json:"detail,omitempty"`
+	FullDetail   string `json:"full_detail,omitempty"`
 	Timestamp    string `json:"timestamp"`
+}
+
+type aiCallAuditContext struct {
+	ConversationID string
+	Round          int
+	CallID         string
+	ParentCallID   string
+	FromAgent      string
+	ToAgent        string
+	ToRole         string
+	Label          string
+	Attempt        int
 }
 
 type blackboardEntry struct {
@@ -114,9 +128,12 @@ const (
 	maxDAGWaves                  = 6
 	agentCallRetries             = 1
 	agentCallTimeout             = 90 * time.Second
+	agentCallPlanningTimeout     = 30 * time.Second
 	defaultAgentCallsPerMinute   = 12
 	defaultAgentCallsPerDay      = 240
 	defaultAgentTokensPerDay     = 200000
+	blackboardPromptEntryLimit   = 50000
+	blackboardPromptTotalLimit   = 120000
 
 	orchestrationModeAuto     orchestrationMode = "auto"
 	orchestrationModeParallel orchestrationMode = "parallel"
@@ -130,6 +147,8 @@ type orchestrationRuntime struct {
 	totalAgentCalls int
 	blackboardMu    sync.RWMutex
 	blackboard      []blackboardEntry
+	failedAgentMu   sync.RWMutex
+	failedAgentIDs  map[string]bool
 	ctx             context.Context
 	jobID           string
 	controlMu       sync.RWMutex
@@ -158,6 +177,34 @@ func (r *orchestrationRuntime) snapshotBlackboard() []blackboardEntry {
 	entries := make([]blackboardEntry, len(r.blackboard))
 	copy(entries, r.blackboard)
 	return entries
+}
+
+func (r *orchestrationRuntime) recordFailedAgent(agentID string) {
+	if r == nil || strings.TrimSpace(agentID) == "" {
+		return
+	}
+	r.failedAgentMu.Lock()
+	defer r.failedAgentMu.Unlock()
+	if r.failedAgentIDs == nil {
+		r.failedAgentIDs = map[string]bool{}
+	}
+	r.failedAgentIDs[agentID] = true
+}
+
+func (r *orchestrationRuntime) failedAgentsSnapshot() map[string]bool {
+	if r == nil {
+		return nil
+	}
+	r.failedAgentMu.RLock()
+	defer r.failedAgentMu.RUnlock()
+	if len(r.failedAgentIDs) == 0 {
+		return nil
+	}
+	failed := make(map[string]bool, len(r.failedAgentIDs))
+	for agentID, value := range r.failedAgentIDs {
+		failed[agentID] = value
+	}
+	return failed
 }
 
 func (r *orchestrationRuntime) setControlError(err error) {
@@ -349,7 +396,14 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 	if len(delegates) == 0 {
 		emitToolProgress(emit, "🧭", "No specialist agents registered, answering directly")
 		uc.emitMonitorCallEvent(conversationID, emit, 0, "fallback", "skipped", rootCallID, "", hubName, "", "", "No specialist agents", "Answering directly because no non-hub agents are registered.")
-		return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal)
+		return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal, aiCallAuditContext{
+			ConversationID: conversationID,
+			Round:          0,
+			CallID:         rootCallID,
+			FromAgent:      "Backend",
+			ToAgent:        hubName,
+			Label:          "Direct hub fallback",
+		})
 	}
 
 	userRequest := lastUserMessage(messages)
@@ -374,13 +428,26 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 			emitToolProgress(emit, "🧭", fmt.Sprintf("Planning specialist handoff (round %d)", round))
 			uc.emitMonitorCallEvent(conversationID, emit, round, "planning", "running", rootCallID, "", hubName, "", "", fmt.Sprintf("Planning round %d", round), userRequest)
 
-			plan, planText, err := uc.buildOrchestrationPlan(runtime.context(), hubService, hub, delegates, userRequest, planHistory, results, round, mode)
+			availableDelegates := filterAgentsByBlocked(delegates, runtime.failedAgentsSnapshot())
+			if len(availableDelegates) == 0 {
+				uc.emitMonitorCallEvent(conversationID, emit, round, "planning", "skipped", rootCallID, "", hubName, "", "", "No callable specialists", "All specialist agents are unavailable or failed in this job.")
+				break
+			}
+
+			plan, planText, err := uc.buildOrchestrationPlan(runtime.context(), hubService, hub, availableDelegates, userRequest, planHistory, results, round, mode, conversationID, emit, rootCallID, hubName)
 			if err != nil || len(plan.Tasks) == 0 {
 				if err != nil {
 					emitToolProgress(emit, "⚠️", "Planner fallback: "+err.Error())
 					uc.emitMonitorCallEvent(conversationID, emit, round, "planning", "error", rootCallID, "", hubName, "", "", "Planner fallback", err.Error())
 					if len(results) == 0 {
-						return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal)
+						return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal, aiCallAuditContext{
+							ConversationID: conversationID,
+							Round:          round,
+							CallID:         rootCallID,
+							FromAgent:      "Backend",
+							ToAgent:        hubName,
+							Label:          "Planner fallback answer",
+						})
 					}
 				} else {
 					uc.emitMonitorCallEvent(conversationID, emit, round, "planning", "skipped", rootCallID, "", hubName, "", "", "No further handoff needed", "Planner returned no specialist tasks.")
@@ -389,14 +456,14 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 			}
 			plannerTranscript += fmt.Sprintf("\n\nRound %d planner output:\n%s", round, planText)
 
-			emitReasoning(emit, formatPlanSummary(plan, delegates, round))
-			uc.emitMonitorCallEvent(conversationID, emit, round, "plan", "done", rootCallID, "", hubName, "", "", fmt.Sprintf("%d specialist task(s) planned", len(plan.Tasks)), formatPlanSummary(plan, delegates, round))
+			emitReasoning(emit, formatPlanSummary(plan, availableDelegates, round))
+			uc.emitMonitorCallEvent(conversationID, emit, round, "plan", "done", rootCallID, "", hubName, "", "", fmt.Sprintf("%d specialist task(s) planned", len(plan.Tasks)), formatPlanSummary(plan, availableDelegates, round))
 
 			var roundResults []specialistResult
 			if mode == orchestrationModePipeline {
-				roundResults = uc.runDAGAgentTasks(conversationID, emit, round, rootCallID, hubName, delegates, userRequest, plan.Tasks, 1, map[string]bool{}, runtime, 1)
+				roundResults = uc.runDAGAgentTasks(conversationID, emit, round, rootCallID, hubName, availableDelegates, userRequest, plan.Tasks, 1, map[string]bool{}, runtime, 1)
 			} else {
-				roundResults = uc.runDAGAgentTasks(conversationID, emit, round, rootCallID, hubName, delegates, userRequest, plan.Tasks, 1, map[string]bool{}, runtime, maxParallelHubCalls)
+				roundResults = uc.runDAGAgentTasks(conversationID, emit, round, rootCallID, hubName, availableDelegates, userRequest, plan.Tasks, 1, map[string]bool{}, runtime, maxParallelHubCalls)
 			}
 			results = append(results, roundResults...)
 			if len(roundResults) == 0 {
@@ -415,7 +482,14 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 	}
 	if len(results) == 0 {
 		uc.emitMonitorCallEvent(conversationID, emit, 0, "fallback", "skipped", rootCallID, "", hubName, "", "", "No usable specialist results", "Answering directly with the hub.")
-		return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal)
+		return uc.answerWithHub(runtime.context(), hubService, messages, emit, streamFinal, aiCallAuditContext{
+			ConversationID: conversationID,
+			Round:          0,
+			CallID:         rootCallID,
+			FromAgent:      "Backend",
+			ToAgent:        hubName,
+			Label:          "No usable specialist results answer",
+		})
 	}
 
 	if err := uc.checkJobControl(runtime); err != nil {
@@ -424,7 +498,7 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 	emitToolProgress(emit, "🧩", "Synthesizing specialist results")
 	uc.emitMonitorCallEvent(conversationID, emit, 0, "synthesis", "running", rootCallID, "", hubName, "", "", "Synthesizing specialist results", fmt.Sprintf("%d result(s) returned to hub.", len(results)))
 	blackboardSnapshot := formatBlackboardSnapshot(runtime.snapshotBlackboard())
-	scores := uc.scoreSpecialistResults(runtime.context(), hubService, userRequest, results, blackboardSnapshot)
+	scores := uc.scoreSpecialistResults(runtime.context(), hubService, userRequest, results, blackboardSnapshot, conversationID, emit, rootCallID, hubName)
 	applyScoresToResults(results, scores)
 	scoreSummary := formatScoreSheet(scores)
 	if len(scores) > 0 {
@@ -450,13 +524,20 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 		},
 	}
 
-	finalAnswer, err = uc.answerWithHub(runtime.context(), hubService, finalMessages, emit, streamFinal)
+	finalAnswer, err = uc.answerWithHub(runtime.context(), hubService, finalMessages, emit, streamFinal, aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          0,
+		CallID:         rootCallID,
+		FromAgent:      "Backend",
+		ToAgent:        hubName,
+		Label:          "Final synthesis",
+	})
 	if err != nil {
 		uc.emitMonitorCallEvent(conversationID, emit, 0, "synthesis", "error", rootCallID, "", hubName, "", "", "Synthesis failed", err.Error())
 		return "", err
 	}
 	uc.recordBlackboardEntry(conversationID, emit, runtime, 0, rootCallID, hubName, "orchestrator", "final_synthesis", "Final synthesis", finalAnswer, "done")
-	uc.emitMonitorCallEvent(conversationID, emit, 0, "synthesis", "done", rootCallID, "", hubName, "", "", "Final answer ready", truncateForMonitor(finalAnswer))
+	uc.emitMonitorCallEvent(conversationID, emit, 0, "synthesis", "done", rootCallID, "", hubName, "", "", "Final answer ready", finalAnswer)
 	return finalAnswer, nil
 }
 
@@ -474,7 +555,8 @@ func (uc *ChatUseCase) runDAGAgentTasks(conversationID string, emit Orchestratio
 
 	pending := make(map[string]orchestrationTask, len(tasks))
 	pendingOrder := make([]string, 0, len(tasks))
-	completed := make(map[string]bool, len(tasks))
+	finished := make(map[string]bool, len(tasks))
+	statusByTaskID := make(map[string]string, len(tasks))
 	for index, task := range tasks {
 		if task.ID == "" {
 			task.ID = fmt.Sprintf("task_%d", index+1)
@@ -496,7 +578,7 @@ func (uc *ChatUseCase) runDAGAgentTasks(conversationID string, emit Orchestratio
 			if !ok {
 				continue
 			}
-			if dependenciesSatisfied(task.DependsOn, completed) {
+			if dependenciesFinished(task.DependsOn, finished) {
 				ready = append(ready, task)
 				delete(pending, id)
 			} else {
@@ -509,17 +591,44 @@ func (uc *ChatUseCase) runDAGAgentTasks(conversationID string, emit Orchestratio
 			break
 		}
 
+		executableReady := make([]orchestrationTask, 0, len(ready))
+		skippedResults := make([]specialistResult, 0)
+		for index := range ready {
+			warning := dependencyWarning(ready[index].DependsOn, statusByTaskID)
+			if warning == "" {
+				executableReady = append(executableReady, ready[index])
+				continue
+			}
+
+			agentPtr := findAgentByID(delegates, ready[index].AgentID)
+			if shouldSkipAfterDependencyFailure(agentPtr, ready[index]) {
+				skipped := skippedDependencyResult(ready[index], agentPtr, warning)
+				uc.emitMonitorCallEvent(conversationID, emit, round, "handoff", "skipped", uuid.New().String(), parentCallID, callerName, skipped.AgentName, skipped.Role, skipped.Purpose, skipped.Content)
+				skippedResults = append(skippedResults, skipped)
+				continue
+			}
+
+			uc.emitMonitorCallEvent(conversationID, emit, round, "fallback", "done", parentCallID, "", callerName, "", "", "Dependency degraded; continuing", warning)
+			ready[index].Prompt = strings.TrimSpace(ready[index].Prompt + "\n\nDependency warning: " + warning + "\nContinue with the available shared workspace. If data is missing, say what is missing and proceed with safe assumptions instead of blocking.")
+			executableReady = append(executableReady, ready[index])
+		}
+		ready = executableReady
+
 		uc.emitMonitorCallEvent(conversationID, emit, round, "dag", "running", parentCallID, "", callerName, "", "", fmt.Sprintf("DAG wave %d: %d task(s)", wave, len(ready)), formatTaskList(ready, delegates))
 		var waveResults []specialistResult
-		if limit == 1 {
-			waveResults = uc.runSequentialAgentTasks(conversationID, emit, round, parentCallID, callerName, delegates, userRequest, ready, depth, lineage, runtime)
-		} else {
-			waveResults = uc.runParallelAgentTasks(conversationID, emit, round, parentCallID, callerName, delegates, userRequest, ready, depth, lineage, runtime, limit)
+		if len(ready) > 0 {
+			if limit == 1 {
+				waveResults = uc.runSequentialAgentTasks(conversationID, emit, round, parentCallID, callerName, delegates, userRequest, ready, depth, lineage, runtime)
+			} else {
+				waveResults = uc.runParallelAgentTasks(conversationID, emit, round, parentCallID, callerName, delegates, userRequest, ready, depth, lineage, runtime, limit)
+			}
 		}
+		waveResults = append(skippedResults, waveResults...)
 		results = append(results, waveResults...)
 		for _, result := range waveResults {
-			if result.TaskID != "" && result.Status == "done" {
-				completed[result.TaskID] = true
+			if result.TaskID != "" {
+				finished[result.TaskID] = true
+				statusByTaskID[result.TaskID] = result.Status
 			}
 		}
 		uc.emitMonitorCallEvent(conversationID, emit, round, "dag", "done", parentCallID, "", callerName, "", "", fmt.Sprintf("DAG wave %d complete", wave), formatSpecialistResults(waveResults))
@@ -656,22 +765,24 @@ func (uc *ChatUseCase) executeAgentTask(conversationID string, emit Orchestratio
 			status = "paused"
 		}
 		uc.emitMonitorCallEvent(conversationID, emit, round, "handoff", status, callID, parentCallID, callerName, agent.Name, agent.Role, task.Purpose, detail)
-		return specialistResult{AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: detail, CallID: callID, TaskID: task.ID, Status: status}
+		return specialistResult{AgentID: agent.ID, AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: detail, CallID: callID, TaskID: task.ID, Status: status}
 	}
 	if !runtime.reserveAgentCall() {
 		detail := fmt.Sprintf("Call budget exceeded (%d agent calls).", maxTotalAgentCalls)
 		uc.emitMonitorCallEvent(conversationID, emit, round, "handoff", "skipped", callID, parentCallID, callerName, agent.Name, agent.Role, task.Purpose, detail)
-		return specialistResult{AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: detail, CallID: callID, TaskID: task.ID, Status: "skipped"}
+		return specialistResult{AgentID: agent.ID, AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: detail, CallID: callID, TaskID: task.ID, Status: "skipped"}
 	}
 
 	emitToolProgress(emit, agentEmoji(agent.Role), fmt.Sprintf("%s: %s", agent.Name, task.Purpose))
-	uc.emitMonitorCallEvent(conversationID, emit, round, "handoff", "running", callID, parentCallID, callerName, agent.Name, agent.Role, task.Purpose, task.Prompt)
+	handoffWorkspace := formatBlackboardSnapshot(runtime.snapshotBlackboard())
+	uc.emitMonitorCallEvent(conversationID, emit, round, "handoff", "running", callID, parentCallID, callerName, agent.Name, agent.Role, task.Purpose, formatHandoffDetail(userRequest, task, handoffWorkspace))
 
 	if err := uc.reserveAgentBudget(agent, userRequest+"\n"+task.Purpose+"\n"+task.Prompt); err != nil {
 		output := "Agent budget blocked: " + err.Error()
 		uc.emitMonitorCallEvent(conversationID, emit, round, "result", "error", callID, parentCallID, agent.Name, callerName, "", "Budget or rate limit blocked call", err.Error())
 		uc.recordBlackboardEntry(conversationID, emit, runtime, round, callID, agent.Name, agent.Role, blackboardKey(agent.Name, task.Purpose, callID), task.Purpose, output, "error")
-		return specialistResult{AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: output, CallID: callID, TaskID: task.ID, Status: "error"}
+		runtime.recordFailedAgent(agent.ID)
+		return specialistResult{AgentID: agent.ID, AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: output, CallID: callID, TaskID: task.ID, Status: "error"}
 	}
 
 	agentService, err := uc.GetAgentService(agent.ID)
@@ -679,29 +790,32 @@ func (uc *ChatUseCase) executeAgentTask(conversationID string, emit Orchestratio
 		output := "Agent unavailable: " + err.Error()
 		uc.emitMonitorCallEvent(conversationID, emit, round, "result", "error", callID, parentCallID, agent.Name, callerName, "", "Agent unavailable", err.Error())
 		uc.recordBlackboardEntry(conversationID, emit, runtime, round, callID, agent.Name, agent.Role, blackboardKey(agent.Name, task.Purpose, callID), task.Purpose, output, "error")
-		return specialistResult{AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: output, CallID: callID, TaskID: task.ID, Status: "error"}
+		runtime.recordFailedAgent(agent.ID)
+		return specialistResult{AgentID: agent.ID, AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: output, CallID: callID, TaskID: task.ID, Status: "error"}
 	}
 	if err := uc.checkJobControl(runtime); err != nil {
 		status := "cancelled"
 		if err == errOrchestrationPaused {
 			status = "paused"
 		}
-		return specialistResult{AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: err.Error(), CallID: callID, TaskID: task.ID, Status: status}
+		return specialistResult{AgentID: agent.ID, AgentName: agent.Name, Role: agent.Role, Purpose: task.Purpose, Content: err.Error(), CallID: callID, TaskID: task.ID, Status: status}
 	}
 
-	output, err := uc.runAgentWithNestedCalls(conversationID, emit, round, callID, agentService, agent, delegates, userRequest, task, depth, lineage, runtime)
+	output, err := uc.runAgentWithNestedCalls(conversationID, emit, round, callID, parentCallID, callerName, agentService, agent, delegates, userRequest, task, depth, lineage, runtime)
 	status := "done"
 	if err != nil {
 		output = "Agent error: " + err.Error()
 		status = "error"
 		uc.emitMonitorCallEvent(conversationID, emit, round, "result", "error", callID, parentCallID, agent.Name, callerName, "", "Agent returned an error", err.Error())
+		runtime.recordFailedAgent(agent.ID)
 	} else {
-		uc.emitMonitorCallEvent(conversationID, emit, round, "result", "done", callID, parentCallID, agent.Name, callerName, "", "Result returned", truncateForMonitor(output))
+		uc.emitMonitorCallEvent(conversationID, emit, round, "result", "done", callID, parentCallID, agent.Name, callerName, "", "Result returned", output)
 	}
 	_ = uc.addAgentOutputBudget(agent, output)
 	uc.recordBlackboardEntry(conversationID, emit, runtime, round, callID, agent.Name, agent.Role, blackboardKey(agent.Name, task.Purpose, callID), task.Purpose, output, status)
 
 	return specialistResult{
+		AgentID:   agent.ID,
 		AgentName: agent.Name,
 		Role:      agent.Role,
 		Purpose:   task.Purpose,
@@ -712,20 +826,30 @@ func (uc *ChatUseCase) executeAgentTask(conversationID string, emit Orchestratio
 	}
 }
 
-func (uc *ChatUseCase) runAgentWithNestedCalls(conversationID string, emit OrchestrationEmitter, round int, callID string, agentService service.AIService, agent entity.Agent, delegates []entity.Agent, userRequest string, task orchestrationTask, depth int, lineage map[string]bool, runtime *orchestrationRuntime) (string, error) {
+func (uc *ChatUseCase) runAgentWithNestedCalls(conversationID string, emit OrchestrationEmitter, round int, callID string, parentCallID string, callerName string, agentService service.AIService, agent entity.Agent, delegates []entity.Agent, userRequest string, task orchestrationTask, depth int, lineage map[string]bool, runtime *orchestrationRuntime) (string, error) {
 	config := agentConfig(agent)
-	callableAgents := filterCallableAgentsFor(agent, delegates, lineage)
+	callableAgents := filterCallableAgentsFor(agent, delegates, lineage, runtime.failedAgentsSnapshot())
 	blackboardSnapshot := formatBlackboardSnapshot(runtime.snapshotBlackboard())
 	if err := uc.checkJobControl(runtime); err != nil {
 		return "", err
 	}
 	if !config.DelegationEnabled || depth >= config.MaxDepth || len(callableAgents) == 0 {
-		return uc.sendAgentMessageWithRetryTimeout(runtime.context(), agentService, directAgentMessages(agent, userRequest, task, blackboardSnapshot), emit, fmt.Sprintf("%s direct task", agent.Name), config.Timeout)
+		return uc.runDirectAgentTask(runtime.context(), conversationID, emit, round, callID, parentCallID, callerName, agentService, agent, userRequest, task, blackboardSnapshot, config.Timeout, "")
 	}
 
-	planText, err := uc.sendAgentMessageWithRetryTimeout(runtime.context(), agentService, agentCallPlanMessages(agent, callableAgents, userRequest, task, depth, blackboardSnapshot, config.MaxChildCalls), emit, fmt.Sprintf("%s call planning", agent.Name), config.Timeout)
+	planningTimeout := minDuration(config.Timeout, agentCallPlanningTimeout)
+	planText, err := uc.sendAgentMessageWithRetryTimeout(runtime.context(), agentService, agentCallPlanMessages(agent, callableAgents, userRequest, task, depth, blackboardSnapshot, config.MaxChildCalls), emit, fmt.Sprintf("%s call planning", agent.Name), planningTimeout, aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          round,
+		CallID:         callID,
+		ParentCallID:   parentCallID,
+		FromAgent:      callerName,
+		ToAgent:        agent.Name,
+		ToRole:         agent.Role,
+	})
 	if err != nil {
-		return "", err
+		uc.emitMonitorCallEvent(conversationID, emit, round, "fallback", "done", callID, parentCallID, agent.Name, "", "", fmt.Sprintf("%s call planning failed; using direct task", agent.Name), err.Error())
+		return uc.runDirectAgentTask(runtime.context(), conversationID, emit, round, callID, parentCallID, callerName, agentService, agent, userRequest, task, blackboardSnapshot, config.Timeout, "after call planning fallback")
 	}
 	if err := uc.checkJobControl(runtime); err != nil {
 		return "", err
@@ -758,7 +882,15 @@ func (uc *ChatUseCase) runAgentWithNestedCalls(conversationID string, emit Orche
 		return planText, nil
 	}
 
-	final, err := uc.sendAgentMessageWithRetryTimeout(runtime.context(), agentService, childSynthesisMessages(agent, userRequest, task, plan.Answer, childResults, formatBlackboardSnapshot(runtime.snapshotBlackboard())), emit, fmt.Sprintf("%s child synthesis", agent.Name), config.Timeout)
+	final, err := uc.sendAgentMessageWithRetryTimeout(runtime.context(), agentService, childSynthesisMessages(agent, userRequest, task, plan.Answer, childResults, formatBlackboardSnapshot(runtime.snapshotBlackboard())), emit, fmt.Sprintf("%s child synthesis", agent.Name), config.Timeout, aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          round,
+		CallID:         callID,
+		ParentCallID:   parentCallID,
+		FromAgent:      callerName,
+		ToAgent:        agent.Name,
+		ToRole:         agent.Role,
+	})
 	if err != nil {
 		if strings.TrimSpace(plan.Answer) != "" {
 			return strings.TrimSpace(plan.Answer) + "\n\nChild results:\n" + formatSpecialistResults(childResults), nil
@@ -766,6 +898,22 @@ func (uc *ChatUseCase) runAgentWithNestedCalls(conversationID string, emit Orche
 		return formatSpecialistResults(childResults), nil
 	}
 	return final, nil
+}
+
+func (uc *ChatUseCase) runDirectAgentTask(ctx context.Context, conversationID string, emit OrchestrationEmitter, round int, callID string, parentCallID string, callerName string, agentService service.AIService, agent entity.Agent, userRequest string, task orchestrationTask, blackboardSnapshot string, timeout time.Duration, labelSuffix string) (string, error) {
+	label := fmt.Sprintf("%s direct task", agent.Name)
+	if strings.TrimSpace(labelSuffix) != "" {
+		label += " " + strings.TrimSpace(labelSuffix)
+	}
+	return uc.sendAgentMessageWithRetryTimeout(ctx, agentService, directAgentMessages(agent, userRequest, task, blackboardSnapshot), emit, label, timeout, aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          round,
+		CallID:         callID,
+		ParentCallID:   parentCallID,
+		FromAgent:      callerName,
+		ToAgent:        agent.Name,
+		ToRole:         agent.Role,
+	})
 }
 
 func (uc *ChatUseCase) reserveAgentBudget(agent entity.Agent, input string) error {
@@ -816,7 +964,7 @@ func (uc *ChatUseCase) sendAgentMessageWithRetry(aiService service.AIService, me
 	return uc.sendAgentMessageWithRetryTimeout(context.Background(), aiService, messages, emit, label, agentCallTimeout)
 }
 
-func (uc *ChatUseCase) sendAgentMessageWithRetryTimeout(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, label string, timeout time.Duration) (string, error) {
+func (uc *ChatUseCase) sendAgentMessageWithRetryTimeout(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, label string, timeout time.Duration, audits ...aiCallAuditContext) (string, error) {
 	if timeout <= 0 {
 		timeout = agentCallTimeout
 	}
@@ -831,7 +979,14 @@ func (uc *ChatUseCase) sendAgentMessageWithRetryTimeout(ctx context.Context, aiS
 		if attempt > 0 {
 			emitToolProgress(emit, "↻", fmt.Sprintf("Retrying %s", label))
 		}
-		output, err := sendMessageWithTimeout(ctx, aiService, messages, timeout)
+		var audit *aiCallAuditContext
+		if len(audits) > 0 {
+			attemptAudit := audits[0]
+			attemptAudit.Label = label
+			attemptAudit.Attempt = attempt + 1
+			audit = &attemptAudit
+		}
+		output, err := uc.sendMessageWithTimeout(ctx, aiService, messages, emit, timeout, audit)
 		if err == nil && strings.TrimSpace(output) != "" {
 			return output, nil
 		}
@@ -847,6 +1002,45 @@ func (uc *ChatUseCase) sendAgentMessageWithRetryTimeout(ctx context.Context, aiS
 }
 
 func sendMessageWithTimeout(ctx context.Context, aiService service.AIService, messages []map[string]string, timeout time.Duration) (string, error) {
+	return sendMessageWithTimeoutTrace(ctx, aiService, messages, timeout)
+}
+
+func (uc *ChatUseCase) sendMessageWithTimeout(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, timeout time.Duration, audit *aiCallAuditContext) (string, error) {
+	if audit == nil {
+		return sendMessageWithTimeoutTrace(ctx, aiService, messages, timeout)
+	}
+	if timeout <= 0 {
+		timeout = agentCallTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	uc.emitAIRequestEvent(emit, aiService, messages, audit, false)
+	startedAt := time.Now()
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var trace service.AITrace
+	var output string
+	var err error
+	if traceable, ok := aiService.(service.TraceableAIService); ok {
+		output, trace, err = traceable.SendMessageContextTrace(callCtx, messages)
+	} else {
+		output, err = aiService.SendMessageContext(callCtx, messages)
+	}
+	if trace.DurationMS <= 0 {
+		trace.DurationMS = time.Since(startedAt).Milliseconds()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("agent call timed out after %s", timeout)
+		trace.Error = err.Error()
+	}
+	uc.emitAIResponseEvent(emit, output, err, trace, audit)
+	return output, err
+}
+
+func sendMessageWithTimeoutTrace(ctx context.Context, aiService service.AIService, messages []map[string]string, timeout time.Duration) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -860,14 +1054,31 @@ func sendMessageWithTimeout(ctx context.Context, aiService service.AIService, me
 	return output, err
 }
 
-func (uc *ChatUseCase) answerWithHub(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, stream bool) (string, error) {
+func (uc *ChatUseCase) answerWithHub(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, stream bool, audits ...aiCallAuditContext) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if stream && emit != nil {
-		return streamAssistantMessage(ctx, aiService, messages, emit)
+	var audit *aiCallAuditContext
+	if len(audits) > 0 {
+		audit = &audits[0]
 	}
-	return sendMessageWithTimeout(ctx, aiService, messages, agentCallTimeout)
+	if stream && emit != nil {
+		if audit != nil {
+			if audit.Label == "" {
+				audit.Label = "Hub streaming response"
+			}
+			audit.Attempt = 1
+			uc.emitAIRequestEvent(emit, aiService, messages, audit, true)
+		}
+		startedAt := time.Now()
+		output, err := streamAssistantMessage(ctx, aiService, messages, emit)
+		if audit != nil {
+			trace := service.AITrace{DurationMS: time.Since(startedAt).Milliseconds()}
+			uc.emitAIResponseEvent(emit, output, err, trace, audit)
+		}
+		return output, err
+	}
+	return uc.sendMessageWithTimeout(ctx, aiService, messages, emit, agentCallTimeout, audit)
 }
 
 func streamAssistantMessage(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter) (string, error) {
@@ -964,14 +1175,20 @@ func (uc *ChatUseCase) buildOrchestrationPlan(
 	previousResults []specialistResult,
 	round int,
 	mode orchestrationMode,
+	conversationID string,
+	emit OrchestrationEmitter,
+	rootCallID string,
+	hubName string,
 ) (orchestrationPlan, string, error) {
 	agentCatalog, err := json.MarshalIndent(agentCatalog(delegates), "", "  ")
 	if err != nil {
 		return orchestrationPlan{}, "", err
 	}
 
-	hubName := "default hub"
-	if hub != nil {
+	if hubName == "" {
+		hubName = "default hub"
+	}
+	if hub != nil && hub.Name != "" {
 		hubName = hub.Name
 	}
 
@@ -1021,9 +1238,16 @@ Previous specialist results:
 User request:
 %s`, hubName, mode, policyDescription(mode), round, maxOrchestrationRounds, string(agentCatalog), compactMessages(messages), resultContext, userRequest)
 
-	planText, err := sendMessageWithTimeout(ctx, hubService, []map[string]string{
+	planText, err := uc.sendMessageWithTimeout(ctx, hubService, []map[string]string{
 		{"role": "user", "content": plannerPrompt},
-	}, agentCallTimeout)
+	}, emit, agentCallTimeout, &aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          round,
+		CallID:         rootCallID,
+		FromAgent:      "Backend",
+		ToAgent:        hubName,
+		Label:          fmt.Sprintf("Planning round %d", round),
+	})
 	if err != nil {
 		return orchestrationPlan{}, "", err
 	}
@@ -1085,7 +1309,7 @@ func filterCallableAgents(agents []entity.Agent, lineage map[string]bool) []enti
 	return callable
 }
 
-func filterCallableAgentsFor(caller entity.Agent, agents []entity.Agent, lineage map[string]bool) []entity.Agent {
+func filterCallableAgentsFor(caller entity.Agent, agents []entity.Agent, lineage map[string]bool, blocked map[string]bool) []entity.Agent {
 	config := agentConfig(caller)
 	if !config.DelegationEnabled {
 		return nil
@@ -1093,7 +1317,7 @@ func filterCallableAgentsFor(caller entity.Agent, agents []entity.Agent, lineage
 	allowed := parseCSVSet(caller.AllowedAgentIDs)
 	callable := make([]entity.Agent, 0, len(agents))
 	for _, agent := range agents {
-		if lineage[agent.ID] {
+		if lineage[agent.ID] || blocked[agent.ID] {
 			continue
 		}
 		if len(allowed) > 0 && !allowed[agent.ID] && !allowed[strings.ToLower(agent.Name)] && !allowed[strings.ToLower(agent.Role)] {
@@ -1102,6 +1326,20 @@ func filterCallableAgentsFor(caller entity.Agent, agents []entity.Agent, lineage
 		callable = append(callable, agent)
 	}
 	return callable
+}
+
+func filterAgentsByBlocked(agents []entity.Agent, blocked map[string]bool) []entity.Agent {
+	if len(blocked) == 0 {
+		return agents
+	}
+	filtered := make([]entity.Agent, 0, len(agents))
+	for _, agent := range agents {
+		if blocked[agent.ID] {
+			continue
+		}
+		filtered = append(filtered, agent)
+	}
+	return filtered
 }
 
 func agentConfig(agent entity.Agent) agentExecutionConfig {
@@ -1135,6 +1373,44 @@ func minPositive(value int, ceiling int) int {
 		return ceiling
 	}
 	return value
+}
+
+func minDuration(value time.Duration, ceiling time.Duration) time.Duration {
+	if value <= 0 {
+		return ceiling
+	}
+	if ceiling > 0 && value > ceiling {
+		return ceiling
+	}
+	return value
+}
+
+func shouldRunDirectWithoutNestedPlanningLegacy(agent entity.Agent, task orchestrationTask) bool {
+	value := strings.ToLower(strings.TrimSpace(agent.Role + " " + agent.Name + " " + task.Purpose + " " + task.Prompt))
+	if strings.Contains(value, "coder") || strings.Contains(value, "developer") || strings.Contains(value, "frontend") || strings.Contains(value, "implement") {
+		return true
+	}
+	codeHints := []string{"html", "css", "javascript", " js", "landing page", "เขียนโค้ด", "สร้างเว็บ", "หน้าเว็บ"}
+	for _, hint := range codeHints {
+		if strings.Contains(value, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldRunDirectWithoutNestedPlanning(agent entity.Agent, task orchestrationTask) bool {
+	value := strings.ToLower(strings.TrimSpace(agent.Role + " " + agent.Name + " " + task.Purpose + " " + task.Prompt))
+	if strings.Contains(value, "coder") || strings.Contains(value, "developer") || strings.Contains(value, "frontend") || strings.Contains(value, "implement") {
+		return true
+	}
+	codeHints := []string{"html", "css", "javascript", " js", "landing page", "web page", "website", "single-page app"}
+	for _, hint := range codeHints {
+		if strings.Contains(value, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCSVSet(value string) map[string]bool {
@@ -1264,14 +1540,15 @@ func cloneLineage(lineage map[string]bool) map[string]bool {
 }
 
 func directAgentMessages(agent entity.Agent, userRequest string, task orchestrationTask, blackboardSnapshot string) []map[string]string {
+	systemPrompt := fmt.Sprintf(
+		"You are %s, a specialist agent with role %q. Focus only on the delegated task and return concise, useful findings. Read the shared workspace before answering. If the shared workspace already contains the upstream data needed for your task, use it and do not fetch or scrape the same source again. Only do new research when the task explicitly asks for it or the workspace is clearly missing required facts. Your final result will be written back to the shared workspace.",
+		agent.Name,
+		agent.Role,
+	)
 	return []map[string]string{
 		{
-			"role": "system",
-			"content": fmt.Sprintf(
-				"You are %s, a specialist agent with role %q. Focus only on the delegated task and return concise, useful findings. Read the shared workspace before answering; your final result will be written back to it.",
-				agent.Name,
-				agent.Role,
-			),
+			"role":    "system",
+			"content": systemPrompt,
 		},
 		{
 			"role": "user",
@@ -1294,7 +1571,7 @@ func agentCallPlanMessages(agent entity.Agent, callableAgents []entity.Agent, us
 		{
 			"role": "system",
 			"content": fmt.Sprintf(
-				"You are %s, a specialist agent with role %q inside a controlled multi-agent network. Read the shared workspace first. You may ask other agents for help only when it materially improves your delegated task.",
+				"You are %s, a specialist agent with role %q inside a controlled multi-agent network. Read the shared workspace first. If the shared workspace already contains the upstream data needed for your task, use it and do not fetch or scrape the same source again. You may ask other agents for help only when it materially improves your delegated task and the needed information is not already present.",
 				agent.Name,
 				agent.Role,
 			),
@@ -1411,6 +1688,75 @@ func dependenciesSatisfied(dependsOn []string, completed map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+func dependenciesFinished(dependsOn []string, finished map[string]bool) bool {
+	for _, dependency := range dependsOn {
+		dependency = strings.TrimSpace(dependency)
+		if dependency == "" {
+			continue
+		}
+		if !finished[dependency] {
+			return false
+		}
+	}
+	return true
+}
+
+func dependencyWarning(dependsOn []string, statusByTaskID map[string]string) string {
+	warnings := make([]string, 0, len(dependsOn))
+	for _, dependency := range dependsOn {
+		dependency = strings.TrimSpace(dependency)
+		if dependency == "" {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(statusByTaskID[dependency]))
+		if status == "" || status == "done" || status == "completed" {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s ended with %s", dependency, status))
+	}
+	if len(warnings) == 0 {
+		return ""
+	}
+	return strings.Join(warnings, "; ")
+}
+
+func shouldSkipAfterDependencyFailure(agent *entity.Agent, task orchestrationTask) bool {
+	role := ""
+	if agent != nil {
+		role = agent.Role
+	}
+	value := strings.ToLower(strings.TrimSpace(role + " " + task.Purpose + " " + task.Prompt))
+	skipHints := []string{
+		"review", "reviewer", "qa", "critic", "critique", "verify", "validate", "ตรวจ", "รีวิว", "วิจารณ์", "ตรวจสอบ",
+	}
+	for _, hint := range skipHints {
+		if strings.Contains(value, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func skippedDependencyResult(task orchestrationTask, agent *entity.Agent, warning string) specialistResult {
+	agentID := task.AgentID
+	agentName := task.AgentID
+	role := "agent"
+	if agent != nil {
+		agentID = agent.ID
+		agentName = agent.Name
+		role = agent.Role
+	}
+	return specialistResult{
+		AgentID:   agentID,
+		AgentName: agentName,
+		Role:      role,
+		Purpose:   task.Purpose,
+		Content:   "Skipped because a required upstream task failed: " + warning,
+		TaskID:    task.ID,
+		Status:    "skipped",
+	}
 }
 
 func findFirstAgentByRole(agents []entity.Agent, roles ...string) *entity.Agent {
@@ -1559,7 +1905,37 @@ func formatSpecialistResults(results []specialistResult) string {
 	return builder.String()
 }
 
-func (uc *ChatUseCase) scoreSpecialistResults(ctx context.Context, hubService service.AIService, userRequest string, results []specialistResult, blackboardSnapshot string) []resultScore {
+func formatHandoffDetail(userRequest string, task orchestrationTask, blackboardSnapshot string) string {
+	var builder strings.Builder
+	if strings.TrimSpace(userRequest) != "" {
+		builder.WriteString("Original user request:\n")
+		builder.WriteString(strings.TrimSpace(userRequest))
+	}
+	if strings.TrimSpace(blackboardSnapshot) != "" {
+		if builder.Len() > 0 {
+			builder.WriteString("\n\n")
+		}
+		builder.WriteString("Shared workspace:\n")
+		builder.WriteString(strings.TrimSpace(blackboardSnapshot))
+	}
+	if strings.TrimSpace(task.Purpose) != "" {
+		if builder.Len() > 0 {
+			builder.WriteString("\n\n")
+		}
+		builder.WriteString("Delegated purpose:\n")
+		builder.WriteString(strings.TrimSpace(task.Purpose))
+	}
+	if strings.TrimSpace(task.Prompt) != "" {
+		if builder.Len() > 0 {
+			builder.WriteString("\n\n")
+		}
+		builder.WriteString("Task:\n")
+		builder.WriteString(strings.TrimSpace(task.Prompt))
+	}
+	return builder.String()
+}
+
+func (uc *ChatUseCase) scoreSpecialistResults(ctx context.Context, hubService service.AIService, userRequest string, results []specialistResult, blackboardSnapshot string, conversationID string, emit OrchestrationEmitter, rootCallID string, hubName string) []resultScore {
 	if hubService == nil || len(results) == 0 {
 		return heuristicScores(results)
 	}
@@ -1585,7 +1961,14 @@ Shared workspace:
 Specialist results:
 %s`, userRequest, blackboardSnapshot, formatSpecialistResults(results))
 
-	output, err := sendMessageWithTimeout(ctx, hubService, []map[string]string{{"role": "user", "content": prompt}}, 45*time.Second)
+	output, err := uc.sendMessageWithTimeout(ctx, hubService, []map[string]string{{"role": "user", "content": prompt}}, emit, 45*time.Second, &aiCallAuditContext{
+		ConversationID: conversationID,
+		Round:          0,
+		CallID:         rootCallID,
+		FromAgent:      "Backend",
+		ToAgent:        hubName,
+		Label:          "Evaluation scoring",
+	})
 	if err != nil {
 		return heuristicScores(results)
 	}
@@ -1717,10 +2100,10 @@ func formatBlackboardSnapshot(entries []blackboardEntry) string {
 			builder.WriteString("]")
 		}
 		builder.WriteString(":\n")
-		builder.WriteString(truncateRunes(entry.Content, 700))
+		builder.WriteString(truncateRunes(entry.Content, blackboardPromptEntryLimit))
 		builder.WriteString("\n")
 	}
-	return builder.String()
+	return truncateRunes(builder.String(), blackboardPromptTotalLimit)
 }
 
 func blackboardKey(agentName string, purpose string, callID string) string {
@@ -1750,7 +2133,7 @@ func blackboardKey(agentName string, purpose string, callID string) string {
 }
 
 func compactBlackboardContent(text string) string {
-	return truncateRunes(strings.TrimSpace(text), 1400)
+	return truncateRunes(strings.TrimSpace(text), 50000)
 }
 
 func inferBlackboardCategory(role string, label string) string {
@@ -1879,6 +2262,8 @@ func (uc *ChatUseCase) emitMonitorCallEvent(conversationID string, emit Orchestr
 	if callID == "" {
 		callID = uuid.New().String()
 	}
+	fullDetail := strings.TrimSpace(detail)
+	previewDetail := truncateForMonitor(fullDetail)
 	event := monitorEvent{
 		ID:           uuid.New().String(),
 		CallID:       callID,
@@ -1890,8 +2275,11 @@ func (uc *ChatUseCase) emitMonitorCallEvent(conversationID string, emit Orchestr
 		ToAgent:      toAgent,
 		ToRole:       toRole,
 		Label:        label,
-		Detail:       truncateForMonitor(detail),
+		Detail:       previewDetail,
 		Timestamp:    now.Format(time.RFC3339Nano),
+	}
+	if fullDetail != "" && fullDetail != previewDetail {
+		event.FullDetail = fullDetail
 	}
 	if emit != nil {
 		_ = emit("hermes.orchestration.event", event)
@@ -1902,6 +2290,13 @@ func (uc *ChatUseCase) emitMonitorCallEvent(conversationID string, emit Orchestr
 func (uc *ChatUseCase) persistMonitorEvent(conversationID string, round int, event monitorEvent, timestamp time.Time) {
 	if uc.taskRepo == nil || conversationID == "" {
 		return
+	}
+	metadata := "{}"
+	if event.FullDetail != "" {
+		metadataBytes, _ := json.Marshal(map[string]string{"full_detail": event.FullDetail})
+		if len(metadataBytes) > 0 {
+			metadata = string(metadataBytes)
+		}
 	}
 	task := &entity.Task{
 		ID:             event.ID,
@@ -1916,6 +2311,7 @@ func (uc *ChatUseCase) persistMonitorEvent(conversationID string, round int, eve
 		ToRole:         event.ToRole,
 		Label:          event.Label,
 		Detail:         event.Detail,
+		Metadata:       metadata,
 		CreatedAt:      timestamp,
 		UpdatedAt:      timestamp,
 	}
@@ -1923,6 +2319,92 @@ func (uc *ChatUseCase) persistMonitorEvent(conversationID string, round int, eve
 		task.CompletedAt = &timestamp
 	}
 	_ = uc.taskRepo.CreateTask(task)
+}
+
+func (uc *ChatUseCase) emitAIRequestEvent(emit OrchestrationEmitter, aiService service.AIService, messages []map[string]string, audit *aiCallAuditContext, stream bool) {
+	if audit == nil {
+		return
+	}
+	attempt := audit.Attempt
+	if attempt < 1 {
+		attempt = 1
+	}
+	request := any(map[string]any{
+		"messages": messages,
+		"stream":   stream,
+		"note":     "AI service does not expose HTTP request debug metadata.",
+	})
+	if debugger, ok := aiService.(service.RequestDebuggableAIService); ok {
+		request = debugger.DebugRequest(messages, stream)
+	}
+	payload := map[string]any{
+		"label":   audit.Label,
+		"attempt": attempt,
+		"request": request,
+	}
+	uc.emitMonitorCallEvent(
+		audit.ConversationID,
+		emit,
+		audit.Round,
+		"request",
+		"sent",
+		audit.CallID,
+		audit.ParentCallID,
+		audit.FromAgent,
+		audit.ToAgent,
+		audit.ToRole,
+		"Request: "+audit.Label,
+		mustPrettyJSON(payload),
+	)
+}
+
+func (uc *ChatUseCase) emitAIResponseEvent(emit OrchestrationEmitter, output string, err error, trace service.AITrace, audit *aiCallAuditContext) {
+	if audit == nil {
+		return
+	}
+	attempt := audit.Attempt
+	if attempt < 1 {
+		attempt = 1
+	}
+	status := "done"
+	payload := map[string]any{
+		"label":       audit.Label,
+		"attempt":     attempt,
+		"duration_ms": trace.DurationMS,
+		"output":      output,
+	}
+	if trace.Response != nil {
+		payload["http_response"] = trace.Response
+	}
+	if trace.Error != "" {
+		payload["trace_error"] = trace.Error
+	}
+	if err != nil {
+		status = "error"
+		payload["error"] = err.Error()
+	}
+	uc.emitMonitorCallEvent(
+		audit.ConversationID,
+		emit,
+		audit.Round,
+		"response",
+		status,
+		audit.CallID,
+		audit.ParentCallID,
+		audit.ToAgent,
+		audit.FromAgent,
+		"",
+		"Response: "+audit.Label,
+		mustPrettyJSON(payload),
+	)
+}
+
+func mustPrettyJSON(value any) string {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("%v", value)
+	}
+	return string(data)
 }
 
 func displayHubName(hub *entity.Agent) string {

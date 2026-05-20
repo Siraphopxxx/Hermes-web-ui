@@ -616,6 +616,7 @@ export class ChatService {
       }
 
       const timestamp = task.completed_at || task.updated_at || task.created_at;
+      const metadata = this.parseTaskMetadata(task.metadata);
       eventsById.set(task.id, {
         id: task.id,
         call_id: task.call_id,
@@ -628,6 +629,7 @@ export class ChatService {
         to_role: task.to_role,
         label: task.round > 0 ? `Round ${task.round}: ${task.label}` : task.label,
         detail: task.detail,
+        full_detail: metadata['full_detail'],
         timestamp,
       });
     }

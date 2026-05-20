@@ -53,6 +53,7 @@ export interface OrchestrationEvent {
   to_role?: string;
   label: string;
   detail?: string;
+  full_detail?: string;
   timestamp: string;
 }
 

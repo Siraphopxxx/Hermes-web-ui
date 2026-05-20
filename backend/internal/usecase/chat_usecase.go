@@ -294,11 +294,6 @@ func (uc *ChatUseCase) RetryOrchestrationJob(id string) (*entity.OrchestrationJo
 	if job.Status == "running" || job.Status == "cancelling" || job.Status == "pausing" {
 		return job, fmt.Errorf("job is currently active")
 	}
-	if uc.taskRepo != nil {
-		if err := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); err != nil {
-			return nil, err
-		}
-	}
 	job.Status = "queued"
 	job.LastError = ""
 	job.CompletedAt = nil
@@ -623,12 +618,6 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 		_, updateErr := uc.orchestrationRepo.UpdateJobIfStatus(job, "running")
 		return updateErr
 	}
-	if job.Attempts > 1 && uc.taskRepo != nil {
-		if err := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); err != nil {
-			return err
-		}
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), orchestrationJobTimeout)
 	uc.registerActiveJobCancel(job.ID, cancel)
 	defer func() {
@@ -675,11 +664,6 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 		if job.Attempts < job.MaxAttempts {
 			job.Status = "queued"
 			job.CompletedAt = nil
-			if uc.taskRepo != nil {
-				if cleanupErr := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); cleanupErr != nil {
-					return cleanupErr
-				}
-			}
 			updated, updateErr := uc.orchestrationRepo.UpdateJobIfStatus(job, "running")
 			if updateErr != nil {
 				return updateErr

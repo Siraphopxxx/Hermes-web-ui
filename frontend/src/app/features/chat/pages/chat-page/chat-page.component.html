@@ -483,6 +483,10 @@
                   <i class="pi pi-sitemap"></i>
                 } @else if (event.kind === 'fallback') {
                   <i class="pi pi-exclamation-triangle"></i>
+                } @else if (event.kind === 'request') {
+                  <i class="pi pi-upload"></i>
+                } @else if (event.kind === 'response') {
+                  <i class="pi pi-download"></i>
                 } @else {
                   <i class="pi pi-circle"></i>
                 }
@@ -511,6 +515,18 @@
               }
 
               @if (event.detail) {
+                <div class="detail-actions">
+                  <span class="detail-size">{{ outputLengthLabel(event.detail, eventFullDetail(event)) }}</span>
+                  <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy detail" (click)="copyMonitorText(eventFullDetail(event))"></button>
+                  <button
+                    pButton
+                    type="button"
+                    icon="pi pi-window-maximize"
+                    class="row-icon"
+                    title="View full detail"
+                    (click)="openMonitorDetail(event.label, eventFullDetail(event), event.from_agent || event.kind)"
+                  ></button>
+                </div>
                 <div class="event-detail">{{ event.detail }}</div>
               }
 
@@ -755,6 +771,18 @@
               }
             </div>
             <div class="workspace-content">{{ jobPreview(job) }}</div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ outputLengthLabel(jobPreview(job)) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy job output" (click)="copyMonitorText(jobPreview(job))"></button>
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full job output"
+                (click)="openMonitorDetail(job.mode + ' / ' + job.status, jobPreview(job), job.id)"
+              ></button>
+            </div>
 
             <div class="agent-actions">
               @if (canPauseJob(job)) {
@@ -805,6 +833,18 @@
               </div>
             }
             <div class="workspace-content">{{ entry.content }}</div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ outputLengthLabel(entry.content) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy workspace entry" (click)="copyMonitorText(entry.content)"></button>
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full workspace entry"
+                (click)="openMonitorDetail(entry.label || entry.key, entry.content, entry.agent_name || entry.role)"
+              ></button>
+            </div>
             <time>{{ entry.timestamp | date:'HH:mm:ss' }}</time>
           </article>
         } @empty {
@@ -818,6 +858,31 @@
     }
     }
   </aside>
+  }
+
+  @if (monitorDetail; as detail) {
+    <div class="agent-dialog-backdrop monitor-detail-backdrop" (click)="closeMonitorDetail()">
+      <section class="agent-dialog monitor-detail-modal" (click)="$event.stopPropagation()">
+        <div class="dialog-header monitor-detail-header">
+          <div>
+            <h2>{{ detail.title }}</h2>
+            @if (detail.subtitle) {
+              <p>{{ detail.subtitle }}</p>
+            }
+            <p>{{ detail.sizeLabel }}</p>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" class="icon-btn" title="Copy content" (click)="copyMonitorText(detail.content)">
+              <i class="pi pi-copy"></i>
+            </button>
+            <button type="button" class="icon-btn" title="Close" (click)="closeMonitorDetail()">
+              <i class="pi pi-times"></i>
+            </button>
+          </div>
+        </div>
+        <pre>{{ detail.content }}</pre>
+      </section>
+    </div>
   }
 
   @if (agentFormOpen) {
