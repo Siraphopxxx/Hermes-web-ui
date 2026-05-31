@@ -3,6 +3,7 @@ package usecase
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"hermes-backend/internal/domain/entity"
@@ -106,8 +107,11 @@ func (uc *AgentUseCase) UpdateAgent(id, name, url, apiKey, model, role, descript
 }
 
 func defaultDelegationPolicy(policy string) string {
-	if policy == "disabled" {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "disabled":
 		return "disabled"
+	case "always":
+		return "always"
 	}
 	return "auto"
 }

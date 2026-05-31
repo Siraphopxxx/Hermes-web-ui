@@ -445,6 +445,18 @@
         </button>
         <button
           type="button"
+          [class.active]="monitorView === 'artifacts'"
+          (click)="setMonitorView('artifacts')"
+          title="Agent artifacts view"
+        >
+          <i class="pi pi-folder-open"></i>
+          <span>Files</span>
+          @if (store.orchestrationArtifacts().length) {
+            <b>{{ store.orchestrationArtifacts().length }}</b>
+          }
+        </button>
+        <button
+          type="button"
           [class.active]="monitorView === 'jobs'"
           (click)="setMonitorView('jobs')"
           title="Job control view"
@@ -688,6 +700,73 @@
             <i class="pi pi-share-alt"></i>
             <p>ยังไม่มี chart</p>
             <span>เมื่อตัวแม่เรียก Agent อื่น เส้นเชื่อมจะแสดงตรงนี้</span>
+          </div>
+        }
+      </div>
+    } @else if (monitorView === 'artifacts') {
+      <div class="workspace-panel artifact-panel">
+        @for (artifact of orchestrationArtifacts(); track artifact.id) {
+          <article class="workspace-entry artifact-entry" [class.error]="artifact.status === 'error'">
+            <div class="workspace-entry-top">
+              <span class="workspace-agent">
+                <i class="pi pi-folder-open"></i>
+                {{ artifact.agent_name || artifact.role || 'Artifact' }}
+              </span>
+              <span class="workspace-status">{{ artifact.status }}</span>
+            </div>
+            <div class="workspace-label">{{ artifact.path || artifact.label }}</div>
+            <div class="workspace-meta">
+              @if (artifact.type) {
+                <span>{{ artifact.type }}</span>
+              }
+              @if (artifact.mime_type) {
+                <span>{{ artifact.mime_type }}</span>
+              }
+              @if (artifact.size_bytes) {
+                <span>{{ artifactSizeLabel(artifact) }}</span>
+              }
+              @if (artifact.round) {
+                <span>round {{ artifact.round }}</span>
+              }
+              @if (artifact.purpose) {
+                <span>{{ artifact.purpose }}</span>
+              }
+            </div>
+            @if (artifact.how_to_run) {
+              <div class="artifact-run">
+                <i class="pi pi-terminal"></i>
+                <span>{{ artifact.how_to_run }}</span>
+              </div>
+            }
+            <div class="artifact-file-summary">
+              <i class="pi pi-file"></i>
+              <div>
+                <strong>{{ artifactFileTitle(artifact) }}</strong>
+                <span>{{ artifactFileSummary(artifact) }}</span>
+              </div>
+            </div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ artifactSizeLabel(artifact) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy artifact" (click)="copyArtifactText(artifact)"></button>
+              @if (canDownloadArtifact(artifact)) {
+                <button pButton type="button" icon="pi pi-download" class="row-icon" title="Download artifact" (click)="downloadArtifact(artifact)"></button>
+              }
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full artifact"
+                (click)="openArtifactDetail(artifact)"
+              ></button>
+            </div>
+            <time>{{ artifact.timestamp | date:'HH:mm:ss' }}</time>
+          </article>
+        } @empty {
+          <div class="monitor-empty">
+            <i class="pi pi-folder-open"></i>
+            <p>No artifacts yet</p>
+            <span>When an agent returns files, code blocks, or generated assets, they will appear here separately from the timeline.</span>
           </div>
         }
       </div>
@@ -953,6 +1032,7 @@
             <span>Delegation</span>
             <select name="agentDelegationPolicy" [(ngModel)]="agentDraft.delegation_policy">
               <option value="auto">auto</option>
+              <option value="always">always</option>
               <option value="disabled">disabled</option>
             </select>
           </label>

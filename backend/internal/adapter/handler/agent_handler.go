@@ -2,6 +2,7 @@ package handler
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -217,8 +218,11 @@ func toAgentResponse(agent *entity.Agent) *dto.AgentResponse {
 }
 
 func defaultAgentDelegationPolicy(policy string) string {
-	if policy == "disabled" {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "disabled":
 		return "disabled"
+	case "always":
+		return "always"
 	}
 	return "auto"
 }

@@ -25,6 +25,7 @@ type ChatUseCase struct {
 	agentRepo         repository.AgentRepository
 	taskRepo          repository.TaskRepository
 	orchestrationRepo repository.OrchestrationRepository
+	artifactUseCase   *ArtifactUseCase
 	jobQueue          chan string
 	workerOnce        sync.Once
 	queuedJobIDs      sync.Map
@@ -41,6 +42,7 @@ type OrchestrationReplay struct {
 	ConversationID string                    `json:"conversation_id"`
 	Jobs           []entity.OrchestrationJob `json:"jobs"`
 	Tasks          []entity.Task             `json:"tasks"`
+	Artifacts      []entity.Artifact         `json:"artifacts,omitempty"`
 }
 
 type OrchestrationMetrics struct {
@@ -80,6 +82,10 @@ func NewChatUseCase(aiService service.AIService, convRepo repository.Conversatio
 		uc.orchestrationRepo = orchestrationRepos[0]
 	}
 	return uc
+}
+
+func (uc *ChatUseCase) SetArtifactUseCase(artifactUseCase *ArtifactUseCase) {
+	uc.artifactUseCase = artifactUseCase
 }
 
 // SendMessage sends a chat message and returns the full AI response.
@@ -550,10 +556,18 @@ func (uc *ChatUseCase) GetOrchestrationReplay(conversationID string) (*Orchestra
 			return nil, err
 		}
 	}
+	artifacts := []entity.Artifact{}
+	if uc.artifactUseCase != nil {
+		artifacts, err = uc.artifactUseCase.GetArtifactsByConversation(conversationID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &OrchestrationReplay{
 		ConversationID: conversationID,
 		Jobs:           jobs,
 		Tasks:          tasks,
+		Artifacts:      artifacts,
 	}, nil
 }
 
@@ -661,7 +675,7 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 			return updateErr
 		}
 		job.LastError = err.Error()
-		if job.Attempts < job.MaxAttempts {
+		if job.Attempts < job.MaxAttempts && shouldAutoRetryOrchestrationJob(err) {
 			job.Status = "queued"
 			job.CompletedAt = nil
 			updated, updateErr := uc.orchestrationRepo.UpdateJobIfStatus(job, "running")

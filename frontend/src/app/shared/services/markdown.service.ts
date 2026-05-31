@@ -3,6 +3,7 @@ import { Marked } from 'marked';
 import { markedHighlight } from 'marked-highlight';
 import DOMPurify from 'dompurify';
 import hljs from 'highlight.js';
+import { rewriteArtifactDownloadLinks } from '../utils/artifact-url.util';
 
 @Injectable({ providedIn: 'root' })
 export class MarkdownService {
@@ -25,6 +26,6 @@ export class MarkdownService {
     if (!markdown) return '';
     const rawHtml = this.markedInstance.parse(markdown, { breaks: true, gfm: true }) as string;
     // Sanitize to prevent XSS attacks
-    return DOMPurify.sanitize(rawHtml);
+    return rewriteArtifactDownloadLinks(DOMPurify.sanitize(rawHtml));
   }
 }

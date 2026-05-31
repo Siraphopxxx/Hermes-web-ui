@@ -2,6 +2,8 @@
 backend/.env
 backend/tmp/
 backend/bin/
+backend/artifacts/
+artifacts/
 backend/*.db
 backend/*.exe
 backend/*.log

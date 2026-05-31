@@ -2,6 +2,7 @@ import { Component, input, ViewEncapsulation } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ChatMessage } from '../../models/chat-message.model';
 import { MarkdownPipe } from '../../pipes/markdown.pipe';
+import { rewriteArtifactDownloadLinks } from '../../utils/artifact-url.util';
 
 @Component({
   selector: 'app-message-bubble',
@@ -16,7 +17,7 @@ export class MessageBubbleComponent {
   copied = false;
 
   copyToClipboard() {
-    navigator.clipboard.writeText(this.message().content).then(() => {
+    navigator.clipboard.writeText(rewriteArtifactDownloadLinks(this.message().content)).then(() => {
       this.copied = true;
       setTimeout(() => (this.copied = false), 2000);
     });

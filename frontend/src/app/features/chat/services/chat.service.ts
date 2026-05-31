@@ -1,7 +1,8 @@
 import { Injectable } from '@angular/core';
 import { API_ENDPOINTS } from '../../../core/constants/api.constants';
 import { hermesFetchHeaders } from '../../../core/interceptors/hermes-auth.interceptor';
-import { BlackboardEntry, ChatMessage, Conversation, OrchestrationEvent, OrchestrationJob, OrchestrationMetrics, OrchestrationReplay, OrchestrationTask } from '../../../shared/models/chat-message.model';
+import { BlackboardEntry, ChatMessage, Conversation, OrchestrationArtifact, OrchestrationEvent, OrchestrationJob, OrchestrationMetrics, OrchestrationReplay, OrchestrationTask, StoredArtifact } from '../../../shared/models/chat-message.model';
+import { artifactIdFromDownloadUrl, normalizeArtifactDownloadUrl } from '../../../shared/utils/artifact-url.util';
 import { ChatStore } from '../state/chat.store';
 
 interface LoadConversationOptions {
@@ -265,8 +266,10 @@ export class ChatService {
       this.store.setMessages(messages);
       this.store.setOrchestrationEvents(this.mapTasksToEvents(conversation.tasks || []));
       this.store.setBlackboardEntries(this.mapTasksToBlackboardEntries(conversation.tasks || []));
+      this.store.setOrchestrationArtifacts(this.mapTasksToArtifacts(conversation.tasks || []));
       this.store.setMonitorError(null);
       void this.loadOrchestrationJobs(conversation.id, { background: true });
+      void this.loadOrchestrationReplay(conversation.id, { background: true });
     } catch (e) {
       console.error('Failed to load conversation messages', e);
       if (!refreshOnly || this.isActiveConversation(id)) {
@@ -531,6 +534,10 @@ export class ChatService {
         this.store.setOrchestrationJobs(this.sortJobs(replay.jobs || []));
         this.store.setOrchestrationEvents(this.mapTasksToEvents(replay.tasks || []));
         this.store.setBlackboardEntries(this.mapTasksToBlackboardEntries(replay.tasks || []));
+        this.store.setOrchestrationArtifacts(this.mergeArtifacts(
+          this.mapTasksToArtifacts(replay.tasks || []),
+          this.mapStoredArtifacts(replay.artifacts || [])
+        ));
         this.store.setMonitorError(null);
       }
     } catch (e) {
@@ -611,7 +618,7 @@ export class ChatService {
     const eventsById = new Map<string, OrchestrationEvent>();
 
     for (const task of tasks) {
-      if (task.kind === 'blackboard') {
+      if (task.kind === 'blackboard' || task.kind === 'artifact') {
         continue;
       }
 
@@ -663,12 +670,106 @@ export class ChatService {
       }));
   }
 
+  private mapTasksToArtifacts(tasks: OrchestrationTask[]): OrchestrationArtifact[] {
+    return tasks
+      .filter((task) => task.kind === 'artifact')
+      .flatMap((task) => {
+        const metadata = this.parseTaskMetadata(task.metadata);
+        const rawArtifact = metadata['artifact'];
+        const artifact = rawArtifact && typeof rawArtifact === 'object' ? rawArtifact as Record<string, any> : {};
+        const content = this.stringFromMetadata(artifact['content']);
+        const rawDownloadUrl = this.stringFromMetadata(artifact['download_url']) || this.stringFromMetadata(metadata['download_url']);
+        const artifactId = this.stringFromMetadata(artifact['id'])
+          || this.stringFromMetadata(metadata['artifact_id'])
+          || this.artifactIdFromDownloadUrl(rawDownloadUrl);
+        const downloadUrl = this.downloadUrlForArtifact(rawDownloadUrl, artifactId);
+        const path = this.stringFromMetadata(artifact['path']) || this.stringFromMetadata(artifact['filename']) || this.stringFromMetadata(artifact['name']);
+        const type = this.stringFromMetadata(artifact['type']) || this.stringFromMetadata(artifact['kind']);
+        const mimeType = this.stringFromMetadata(artifact['mime_type']) || this.stringFromMetadata(metadata['mime_type']);
+        const hasFilePayload = !!artifactId || !!downloadUrl || !!content || !!this.stringFromMetadata(artifact['content_base64']);
+        const hasFileIdentity = !!path && (!!type || !!mimeType || hasFilePayload);
+        if (!hasFilePayload && !hasFileIdentity) {
+          return [];
+        }
+        return [{
+          id: task.id,
+          artifact_id: artifactId,
+          call_id: task.call_id,
+          round: task.round,
+          agent_name: task.from_agent,
+          role: task.to_role,
+          label: task.label,
+          path,
+          type,
+          mime_type: mimeType,
+          size_bytes: this.numberFromMetadata(artifact['size_bytes']) || this.numberFromMetadata(metadata['size_bytes']),
+          checksum_sha256: this.stringFromMetadata(artifact['checksum_sha256']) || this.stringFromMetadata(metadata['checksum_sha256']),
+          download_url: downloadUrl,
+          source_path: this.stringFromMetadata(artifact['source_path']),
+          purpose: this.stringFromMetadata(artifact['purpose']) || this.stringFromMetadata(artifact['description']),
+          content,
+          preview: this.stringFromMetadata(artifact['preview']) || task.detail || '',
+          how_to_run: this.stringFromMetadata(artifact['how_to_run']),
+          status: task.status,
+          metadata,
+          timestamp: task.completed_at || task.updated_at || task.created_at,
+        }];
+      })
+      .sort((left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime());
+  }
+
+  private mapStoredArtifacts(artifacts: StoredArtifact[]): OrchestrationArtifact[] {
+    return artifacts.map((artifact) => ({
+      id: `stored-${artifact.id}`,
+      artifact_id: artifact.id,
+      call_id: artifact.call_id,
+      round: artifact.round,
+      agent_name: artifact.agent_name,
+      role: artifact.role,
+      label: artifact.filename,
+      path: artifact.filename,
+      type: artifact.type,
+      mime_type: artifact.mime_type,
+      size_bytes: artifact.size_bytes,
+      checksum_sha256: artifact.checksum_sha256,
+      download_url: this.downloadUrlForArtifact(artifact.download_url, artifact.id),
+      source_path: artifact.source_path,
+      purpose: artifact.purpose,
+      content: '',
+      preview: artifact.preview || '',
+      how_to_run: artifact.how_to_run,
+      status: artifact.status,
+      metadata: this.parseTaskMetadata(artifact.metadata),
+      timestamp: artifact.updated_at || artifact.created_at,
+    }));
+  }
+
+  private mergeArtifacts(taskArtifacts: OrchestrationArtifact[], storedArtifacts: OrchestrationArtifact[]): OrchestrationArtifact[] {
+    const byKey = new Map<string, OrchestrationArtifact>();
+    for (const artifact of [...taskArtifacts, ...storedArtifacts]) {
+      const key = artifact.artifact_id || `${artifact.call_id || ''}:${artifact.path || artifact.label}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, artifact);
+        continue;
+      }
+      byKey.set(key, {
+        ...existing,
+        ...artifact,
+        content: existing.content || artifact.content,
+        preview: existing.preview || artifact.preview,
+        download_url: this.downloadUrlForArtifact(artifact.download_url || existing.download_url, artifact.artifact_id || existing.artifact_id),
+      });
+    }
+    return [...byKey.values()].sort((left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime());
+  }
+
   private blackboardCategoryFromTask(task: OrchestrationTask): string {
     const metadata = this.parseTaskMetadata(task.metadata);
     return metadata['category'] || metadata['type'] || 'agent_result';
   }
 
-  private parseTaskMetadata(metadata?: string): Record<string, string> {
+  private parseTaskMetadata(metadata?: string): Record<string, any> {
     if (!metadata) {
       return {};
     }
@@ -678,6 +779,29 @@ export class ChatService {
     } catch (e) {
       return {};
     }
+  }
+
+  private stringFromMetadata(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  private numberFromMetadata(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    }
+    return undefined;
+  }
+
+  private downloadUrlForArtifact(downloadUrl?: string, artifactId?: string): string | undefined {
+    return normalizeArtifactDownloadUrl(downloadUrl, artifactId);
+  }
+
+  private artifactIdFromDownloadUrl(url?: string): string | undefined {
+    return artifactIdFromDownloadUrl(url);
   }
 
   private blackboardKeyFromTask(task: OrchestrationTask): string {

@@ -68,7 +68,31 @@ export interface BlackboardEntry {
   label: string;
   content: string;
   status: string;
-  metadata?: Record<string, string>;
+  metadata?: Record<string, any>;
+  timestamp: string;
+}
+
+export interface OrchestrationArtifact {
+  id: string;
+  artifact_id?: string;
+  call_id?: string;
+  round?: number;
+  agent_name?: string;
+  role?: string;
+  label: string;
+  path?: string;
+  type?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  checksum_sha256?: string;
+  download_url?: string;
+  source_path?: string;
+  purpose?: string;
+  content?: string;
+  preview?: string;
+  how_to_run?: string;
+  status: string;
+  metadata?: Record<string, any>;
   timestamp: string;
 }
 
@@ -112,6 +136,32 @@ export interface OrchestrationReplay {
   conversation_id: string;
   jobs: OrchestrationJob[];
   tasks: OrchestrationTask[];
+  artifacts?: StoredArtifact[];
+}
+
+export interface StoredArtifact {
+  id: string;
+  conversation_id: string;
+  job_id?: string;
+  call_id?: string;
+  parent_call_id?: string;
+  round: number;
+  agent_name?: string;
+  role?: string;
+  filename: string;
+  type?: string;
+  mime_type?: string;
+  size_bytes: number;
+  checksum_sha256?: string;
+  download_url?: string;
+  source_path?: string;
+  purpose?: string;
+  preview?: string;
+  how_to_run?: string;
+  status: string;
+  metadata?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentUsage {

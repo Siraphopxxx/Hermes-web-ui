@@ -13,6 +13,7 @@ import (
 
 	"hermes-backend/internal/adapter/handler"
 	"hermes-backend/internal/adapter/repository"
+	"hermes-backend/internal/adapter/storage"
 	"hermes-backend/internal/middleware"
 	"hermes-backend/internal/platform/config"
 	"hermes-backend/internal/platform/database"
@@ -44,9 +45,17 @@ func main() {
 	agentRepo := repository.NewSQLiteAgentRepository(db)
 	taskRepo := repository.NewSQLiteTaskRepository(db)
 	orchestrationRepo := repository.NewSQLiteOrchestrationRepository(db)
+	artifactRepo := repository.NewSQLiteArtifactRepository(db)
+	artifactStorage, err := storage.NewFileArtifactStorage(cfg.ArtifactStorageDir)
+	if err != nil {
+		slog.Error("Failed to initialize artifact storage", "error", err)
+		panic("Artifact storage initialization failed")
+	}
 
 	// 5. Initialize use cases
 	chatUseCase := usecase.NewChatUseCase(hermesRepo, convRepo, agentRepo, taskRepo, orchestrationRepo)
+	artifactUseCase := usecase.NewArtifactUseCase(artifactRepo, artifactStorage, cfg.PublicBaseURL)
+	chatUseCase.SetArtifactUseCase(artifactUseCase)
 	chatUseCase.StartOrchestrationWorkers(cfg.OrchestrationWorkers)
 	if err := chatUseCase.RecoverQueuedOrchestrationJobs(); err != nil {
 		slog.Error("Failed to recover orchestration jobs", "error", err)
@@ -57,6 +66,7 @@ func main() {
 
 	// 6. Initialize handlers
 	chatHandler := handler.NewChatHandler(chatUseCase)
+	artifactHandler := handler.NewArtifactHandler(artifactUseCase)
 	healthHandler := handler.NewHealthHandler(healthUseCase)
 	convHandler := handler.NewConversationHandler(convUseCase)
 	agentHandler := handler.NewAgentHandler(agentUseCase)
@@ -93,9 +103,15 @@ func main() {
 	api.Post("/chat/jobs/:id/pause", chatHandler.PauseJob)
 	api.Post("/chat/jobs/:id/resume", chatHandler.ResumeJob)
 
+	// Artifact routes
+	api.Post("/artifacts", artifactHandler.UploadArtifact)
+	api.Get("/artifacts/:id/download", artifactHandler.DownloadArtifact)
+	api.Get("/artifacts/:id", artifactHandler.GetArtifact)
+
 	// Conversation routes
 	api.Get("/conversations", convHandler.GetConversations)
 	api.Get("/conversations/:id/replay", chatHandler.GetReplay)
+	api.Get("/conversations/:id/artifacts", artifactHandler.GetConversationArtifacts)
 	api.Get("/conversations/:id", convHandler.GetConversation)
 	api.Patch("/conversations/:id", convHandler.UpdateConversationTitle)
 	api.Delete("/conversations/:id", convHandler.DeleteConversation)

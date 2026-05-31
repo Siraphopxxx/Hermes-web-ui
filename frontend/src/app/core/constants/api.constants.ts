@@ -4,6 +4,7 @@ export const API_ENDPOINTS = {
   chatJobs: '/api/chat/jobs',
   conversations: '/api/conversations',
   agents: '/api/agents',
+  artifacts: '/api/artifacts',
   metrics: '/api/metrics',
   health: '/api/health',
   healthHermes: '/api/health/hermes',

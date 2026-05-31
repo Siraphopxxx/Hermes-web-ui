@@ -24,6 +24,10 @@ type Config struct {
 	// Security and workers
 	AdminToken           string
 	OrchestrationWorkers int
+
+	// Artifact storage
+	ArtifactStorageDir string
+	PublicBaseURL      string
 }
 
 // Load reads configuration from .env file and environment variables.
@@ -41,6 +45,8 @@ func Load() *Config {
 		CORSAllowOrigins:     getEnv("CORS_ALLOW_ORIGINS", "http://localhost:4200"),
 		AdminToken:           getEnv("ADMIN_TOKEN", ""),
 		OrchestrationWorkers: getEnvInt("ORCHESTRATION_WORKERS", 2),
+		ArtifactStorageDir:   getEnv("ARTIFACT_STORAGE_DIR", "artifacts"),
+		PublicBaseURL:        getEnv("PUBLIC_BASE_URL", "http://localhost:3000"),
 	}
 }
 

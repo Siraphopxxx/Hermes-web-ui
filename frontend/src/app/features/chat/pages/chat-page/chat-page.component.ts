@@ -8,12 +8,13 @@ import { ChatService } from '../../services/chat.service';
 import { AgentService } from '../../services/agent.service';
 import { ChatStore } from '../../state/chat.store';
 import { ThemeService } from '../../../../core/services/theme.service';
-import { HERMES_ADMIN_TOKEN_KEY } from '../../../../core/interceptors/hermes-auth.interceptor';
+import { HERMES_ADMIN_TOKEN_KEY, hermesFetchHeaders } from '../../../../core/interceptors/hermes-auth.interceptor';
 import { MessageBubbleComponent } from '../../../../shared/components/message-bubble/message-bubble.component';
 import { Agent, CreateAgentRequest } from '../../../../shared/models/agent.model';
-import { AgentUsage, BlackboardEntry, Conversation, OrchestrationEvent, OrchestrationJob, OrchestrationMode } from '../../../../shared/models/chat-message.model';
+import { AgentUsage, BlackboardEntry, Conversation, OrchestrationArtifact, OrchestrationEvent, OrchestrationJob, OrchestrationMode } from '../../../../shared/models/chat-message.model';
+import { normalizeArtifactDownloadUrl } from '../../../../shared/utils/artifact-url.util';
 
-type MonitorView = 'timeline' | 'chart' | 'workspace' | 'jobs';
+type MonitorView = 'timeline' | 'chart' | 'workspace' | 'artifacts' | 'jobs';
 
 interface MonitorGraphNode {
   id: string;
@@ -1054,6 +1055,11 @@ export class ChatPageComponent {
     };
   }
 
+  async openArtifactDetail(artifact: OrchestrationArtifact): Promise<void> {
+    const content = await this.resolveArtifactText(artifact);
+    this.openMonitorDetail(artifact.path || artifact.label, content, this.artifactSubtitle(artifact));
+  }
+
   closeMonitorDetail(): void {
     this.monitorDetail = null;
   }
@@ -1070,6 +1076,116 @@ export class ChatPageComponent {
     }
 
     this.copyTextFallback(text);
+  }
+
+  async copyArtifactText(artifact: OrchestrationArtifact): Promise<void> {
+    const content = await this.resolveArtifactText(artifact);
+    this.copyMonitorText(content);
+  }
+
+  canDownloadArtifact(artifact: OrchestrationArtifact): boolean {
+    return !!this.artifactDownloadUrl(artifact) || !!(artifact.content || '').trim();
+  }
+
+  async downloadArtifact(artifact: OrchestrationArtifact): Promise<void> {
+    const url = this.artifactDownloadUrl(artifact);
+    if (url) {
+      try {
+        const response = await fetch(url, { headers: hermesFetchHeaders() });
+        if (!response.ok) {
+          throw new Error(`Download failed (${response.status})`);
+        }
+        const blob = await response.blob();
+        this.saveBlobAsFile(blob, artifact.path || artifact.label || 'artifact');
+        return;
+      } catch (error) {
+        console.error('Failed to download artifact from backend', error);
+        const inlineContent = (artifact.content || '').trim();
+        if (inlineContent) {
+          const mimeType = artifact.mime_type || this.mimeTypeFromArtifact(artifact);
+          this.saveBlobAsFile(new Blob([inlineContent], { type: mimeType }), artifact.path || artifact.label || 'artifact');
+          return;
+        }
+        window.open(url, '_blank', 'noopener');
+        return;
+      }
+    }
+
+    const fallbackContent = (artifact.content || '').trim();
+    if (fallbackContent.trim()) {
+      const mimeType = artifact.mime_type || this.mimeTypeFromArtifact(artifact);
+      this.saveBlobAsFile(new Blob([fallbackContent], { type: mimeType }), artifact.path || artifact.label || 'artifact');
+    }
+  }
+
+  private saveBlobAsFile(blob: Blob, filename: string): void {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename || 'artifact';
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+
+  private mimeTypeFromArtifact(artifact: OrchestrationArtifact): string {
+    const type = `${artifact.type || ''} ${artifact.path || ''}`.toLowerCase();
+    if (type.includes('html')) return 'text/html;charset=utf-8';
+    if (type.includes('css')) return 'text/css;charset=utf-8';
+    if (type.includes('json')) return 'application/json;charset=utf-8';
+    if (type.includes('csv')) return 'text/csv;charset=utf-8';
+    if (type.includes('markdown') || type.includes('.md')) return 'text/markdown;charset=utf-8';
+    if (type.includes('javascript') || type.includes('.js')) return 'text/javascript;charset=utf-8';
+    return 'text/plain;charset=utf-8';
+  }
+
+  private async resolveArtifactText(artifact: OrchestrationArtifact): Promise<string> {
+    const existing = (artifact.content || '').trim();
+    if (existing) {
+      return existing;
+    }
+    const url = this.artifactDownloadUrl(artifact);
+    if (!url || !this.isTextArtifact(artifact)) {
+      return this.artifactDisplayContent(artifact);
+    }
+    try {
+      const response = await fetch(url, { headers: hermesFetchHeaders() });
+      if (!response.ok) {
+        throw new Error(`Fetch failed (${response.status})`);
+      }
+      return await response.text();
+    } catch (error) {
+      console.error('Failed to load artifact content', error);
+      return this.artifactDisplayContent(artifact);
+    }
+  }
+
+  private isTextArtifact(artifact: OrchestrationArtifact): boolean {
+    const type = `${artifact.type || ''} ${artifact.mime_type || ''} ${artifact.path || ''}`.toLowerCase();
+    return [
+      'text',
+      'html',
+      'css',
+      'javascript',
+      'typescript',
+      'json',
+      'csv',
+      'markdown',
+      '.html',
+      '.css',
+      '.js',
+      '.ts',
+      '.json',
+      '.csv',
+      '.md',
+      '.txt',
+    ].some((marker) => type.includes(marker));
+  }
+
+  private artifactDownloadUrl(artifact: OrchestrationArtifact): string | undefined {
+    return normalizeArtifactDownloadUrl(artifact.download_url, artifact.artifact_id);
   }
 
   saveAdminToken(): void {
@@ -1194,6 +1310,63 @@ export class ChatPageComponent {
       const right = new Date(b.timestamp).getTime();
       return right - left;
     });
+  }
+
+  orchestrationArtifacts(): OrchestrationArtifact[] {
+    return [...this.store.orchestrationArtifacts()].sort((a, b) => {
+      const left = new Date(a.timestamp).getTime();
+      const right = new Date(b.timestamp).getTime();
+      return right - left;
+    });
+  }
+
+  artifactDisplayContent(artifact: OrchestrationArtifact): string {
+    return artifact.content || artifact.preview || artifact.purpose || artifact.download_url || artifact.path || '';
+  }
+
+  artifactFileTitle(artifact: OrchestrationArtifact): string {
+    const name = artifact.path || artifact.label || 'Artifact';
+    if (artifact.download_url) {
+      return `${name} is saved as a file`;
+    }
+    if ((artifact.content || '').trim()) {
+      return `${name} is captured as inline file content`;
+    }
+    return `${name} artifact`;
+  }
+
+  artifactFileSummary(artifact: OrchestrationArtifact): string {
+    const type = artifact.mime_type || artifact.type || 'file';
+    const size = this.artifactSizeLabel(artifact);
+    if (artifact.download_url) {
+      return `Stored in the backend artifact store (${type}, ${size}). Use open to preview content or download to get the file.`;
+    }
+    if ((artifact.content || '').trim()) {
+      return `Content was returned by the agent and stored by the UI as an artifact (${type}, ${size}). Use open or copy to inspect the full file.`;
+    }
+    if (artifact.preview) {
+      return `Preview is available for this artifact (${type}, ${size}). Use open for details.`;
+    }
+    return `Artifact metadata is available (${type}, ${size}).`;
+  }
+
+  artifactSubtitle(artifact: OrchestrationArtifact): string {
+    const parts = [artifact.agent_name || artifact.role, artifact.type, artifact.mime_type, artifact.path].filter(Boolean);
+    return parts.join(' / ');
+  }
+
+  artifactSizeLabel(artifact: OrchestrationArtifact): string {
+    if (!artifact.size_bytes || artifact.size_bytes <= 0) {
+      return this.outputLengthLabel(this.artifactDisplayContent(artifact));
+    }
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let size = artifact.size_bytes;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+      size = size / 1024;
+      unit++;
+    }
+    return `${size >= 10 || unit === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
   }
 
   monitorGraph(): { nodes: MonitorGraphNode[]; edges: MonitorGraphEdge[]; layout: MonitorGraphLayout } {

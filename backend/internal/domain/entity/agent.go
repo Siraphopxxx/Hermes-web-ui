@@ -13,7 +13,7 @@ type Agent struct {
 	Description       string    `json:"description"`
 	Capabilities      string    `json:"capabilities" gorm:"type:text"`         // comma-separated skills this agent can handle
 	AllowedAgentIDs   string    `json:"allowed_agent_ids" gorm:"type:text"`    // comma-separated agent IDs this agent may call; empty = any
-	DelegationPolicy  string    `json:"delegation_policy" gorm:"default:auto"` // auto, disabled
+	DelegationPolicy  string    `json:"delegation_policy" gorm:"default:auto"` // auto, always, disabled
 	MaxDepth          int       `json:"max_depth" gorm:"default:0"`            // 0 = system default
 	MaxChildCalls     int       `json:"max_child_calls" gorm:"default:0"`      // 0 = system default
 	MaxParallelCalls  int       `json:"max_parallel_calls" gorm:"default:0"`   // 0 = system default

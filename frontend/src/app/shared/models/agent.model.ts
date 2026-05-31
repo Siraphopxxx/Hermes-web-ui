@@ -7,7 +7,7 @@ export interface Agent {
   description: string;
   capabilities?: string;
   allowed_agent_ids?: string;
-  delegation_policy?: 'auto' | 'disabled';
+  delegation_policy?: 'auto' | 'always' | 'disabled';
   max_depth?: number;
   max_child_calls?: number;
   max_parallel_calls?: number;
@@ -31,7 +31,7 @@ export interface CreateAgentRequest {
   description?: string;
   capabilities?: string;
   allowed_agent_ids?: string;
-  delegation_policy?: 'auto' | 'disabled';
+  delegation_policy?: 'auto' | 'always' | 'disabled';
   max_depth?: number;
   max_child_calls?: number;
   max_parallel_calls?: number;

@@ -28,6 +28,7 @@ func ConnectDB() (*gorm.DB, error) {
 		&entity.Message{},
 		&entity.Agent{},
 		&entity.Task{},
+		&entity.Artifact{},
 		&entity.OrchestrationJob{},
 		&entity.AgentUsage{},
 	)
