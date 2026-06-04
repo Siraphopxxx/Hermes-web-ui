@@ -1,0 +1,285 @@
+<div class="scheduled-page">
+  <header class="scheduled-header">
+    <div>
+      <a routerLink="/" class="back-link">
+        <i class="pi pi-arrow-left"></i>
+        <span>Chat</span>
+      </a>
+      <h1>Scheduled Jobs</h1>
+      <p>ตั้งงานให้ Hermes รันตามเวลา แล้วส่งผลลัพธ์เข้า email</p>
+    </div>
+    <button pButton icon="pi pi-refresh" class="icon-btn" title="Refresh" aria-label="Refresh" (click)="loadAll()"></button>
+  </header>
+
+  @if (errorMessage) {
+    <div class="notice error">{{ errorMessage }}</div>
+  }
+  @if (infoMessage) {
+    <div class="notice success">{{ infoMessage }}</div>
+  }
+
+  <main class="scheduled-grid">
+    <section class="job-list">
+      <div class="section-header">
+        <div>
+          <h2>Jobs</h2>
+          <span>{{ jobs.length }} scheduled</span>
+        </div>
+        <button pButton icon="pi pi-plus" class="icon-btn" title="New job" aria-label="New job" (click)="openNewJob()"></button>
+      </div>
+
+      <div class="jobs">
+        @for (job of jobs; track job.id) {
+          <article
+            class="job-row"
+            [class.active]="selectedJobId === job.id"
+            [class.disabled]="!job.enabled"
+            (click)="selectJob(job)"
+          >
+            <div class="job-main">
+              <div class="job-title">
+                <span class="status-dot" [ngClass]="job.last_status"></span>
+                <strong>{{ job.name }}</strong>
+              </div>
+              <div class="job-meta">
+                <span>{{ job.schedule_type === 'interval' ? job.interval_seconds + 's interval' : job.cron_expr }}</span>
+                <span>{{ job.timezone }}</span>
+                <span>{{ job.delivery_channel }}</span>
+              </div>
+              <div class="job-next">Next: {{ formatDate(job.next_run_at) }}</div>
+            </div>
+            <div class="job-actions" (click)="$event.stopPropagation()">
+              <button
+                pButton
+                [icon]="job.enabled ? 'pi pi-pause' : 'pi pi-play'"
+                class="row-icon"
+                [title]="job.enabled ? 'Disable' : 'Enable'"
+                [attr.aria-label]="job.enabled ? 'Disable' : 'Enable'"
+                (click)="toggleEnabled(job)"
+              ></button>
+              <button
+                pButton
+                icon="pi pi-bolt"
+                class="row-icon"
+                title="Run now"
+                aria-label="Run now"
+                [class.is-spinning]="isRunningId === job.id"
+                (click)="runNow(job)"
+              ></button>
+              @if (job.last_conversation_id) {
+                <a
+                  pButton
+                  icon="pi pi-comments"
+                  class="row-icon"
+                  title="Open chat"
+                  aria-label="Open chat"
+                  [routerLink]="['/']"
+                  [queryParams]="{ conversation_id: job.last_conversation_id }"
+                ></a>
+              }
+              <button pButton icon="pi pi-pencil" class="row-icon" title="Edit" aria-label="Edit" (click)="editJob(job)"></button>
+              <button pButton icon="pi pi-trash" class="row-icon danger" title="Delete" aria-label="Delete" (click)="deleteJob(job)"></button>
+            </div>
+          </article>
+        } @empty {
+          <div class="empty-state">ยังไม่มี scheduled job</div>
+        }
+      </div>
+      @if (isEditorOpen) {
+        <div class="job-editor-backdrop" (click)="resetForm()">
+          <section
+            class="job-editor"
+            role="dialog"
+            aria-modal="true"
+            [attr.aria-label]="editingJobId ? 'Edit scheduled job' : 'New scheduled job'"
+            (click)="$event.stopPropagation()"
+          >
+            <div class="section-header">
+              <div>
+                <h2>{{ editingJobId ? 'Edit Job' : 'New Job' }}</h2>
+                <span>{{ editingJobId ? 'Update schedule and delivery' : 'Create a repeatable workflow' }}</span>
+              </div>
+              <button pButton icon="pi pi-times" class="icon-btn" title="Close" aria-label="Close" type="button" (click)="resetForm()"></button>
+            </div>
+
+            <form (ngSubmit)="saveJob()" class="editor-form">
+              <label>
+                <span>Name</span>
+                <input name="name" [(ngModel)]="form.name" required />
+              </label>
+
+              <label>
+                <span>Description</span>
+                <input name="description" [(ngModel)]="form.description" />
+              </label>
+
+              <label>
+                <span>Prompt</span>
+                <textarea pTextarea name="prompt" [(ngModel)]="form.prompt" required rows="7"></textarea>
+              </label>
+
+              <div class="form-row">
+                <label>
+                  <span>Agent</span>
+                  <select name="agent_id" [(ngModel)]="form.agent_id">
+                    <option value="">Default hub</option>
+                    @for (agent of agents; track agent.id) {
+                      <option [value]="agent.id">{{ agent.name }} ({{ agent.role }})</option>
+                    }
+                  </select>
+                </label>
+
+                <label>
+                  <span>Policy</span>
+                  <select name="mode" [(ngModel)]="form.mode">
+                    @for (mode of modes; track mode) {
+                      <option [value]="mode">{{ mode }}</option>
+                    }
+                  </select>
+                </label>
+              </div>
+
+              <div class="segmented">
+                @for (preset of presets; track preset.value) {
+                  <button
+                    type="button"
+                    [class.active]="form.preset === preset.value"
+                    (click)="form.preset = preset.value"
+                  >
+                    {{ preset.label }}
+                  </button>
+                }
+              </div>
+
+              @if (form.preset === 'daily') {
+                <div class="form-row">
+                  <label>
+                    <span>Time</span>
+                    <input type="time" name="daily_time" [(ngModel)]="form.daily_time" />
+                  </label>
+                  <label>
+                    <span>Timezone</span>
+                    <input name="timezone_daily" [(ngModel)]="form.timezone" />
+                  </label>
+                </div>
+              }
+
+              @if (form.preset === 'cron') {
+                <div class="form-row">
+                  <label>
+                    <span>Cron</span>
+                    <input name="cron_expr" [(ngModel)]="form.cron_expr" placeholder="0 8 * * *" />
+                  </label>
+                  <label>
+                    <span>Timezone</span>
+                    <input name="timezone_cron" [(ngModel)]="form.timezone" />
+                  </label>
+                </div>
+              }
+
+              @if (form.preset === 'interval') {
+                <div class="form-row">
+                  <label>
+                    <span>Every Seconds</span>
+                    <input type="number" name="interval_seconds" [(ngModel)]="form.interval_seconds" min="30" />
+                  </label>
+                  <label>
+                    <span>Timezone</span>
+                    <input name="timezone_interval" [(ngModel)]="form.timezone" />
+                  </label>
+                </div>
+              }
+
+              <div class="form-row">
+                <label>
+                  <span>Delivery</span>
+                  <select name="delivery_channel" [(ngModel)]="form.delivery_channel">
+                    <option value="email">Email</option>
+                    <option value="none">None</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Max Runtime</span>
+                  <input type="number" name="max_runtime_seconds" [(ngModel)]="form.max_runtime_seconds" min="30" />
+                </label>
+              </div>
+
+              @if (form.delivery_channel === 'email') {
+                <label>
+                  <span>Email To</span>
+                  <input name="email_to" [(ngModel)]="form.email_to" placeholder="beam@example.com, team@example.com" />
+                </label>
+
+                <label>
+                  <span>Email Subject</span>
+                  <input name="email_subject" [(ngModel)]="form.email_subject" />
+                </label>
+              }
+
+              <label class="toggle-row">
+                <input type="checkbox" name="enabled" [(ngModel)]="form.enabled" />
+                <span>Enabled</span>
+              </label>
+
+              <div class="form-actions">
+                <button type="submit" class="primary-action" [disabled]="isSaving">
+                  <i class="pi" [ngClass]="editingJobId ? 'pi-save' : 'pi-plus'"></i>
+                  <span>{{ editingJobId ? 'Save Changes' : 'Create Job' }}</span>
+                </button>
+                <button type="button" class="secondary-action" (click)="resetForm()">Cancel</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      }
+    </section>
+
+    <section class="run-history">
+      <div class="section-header">
+        <div>
+          <h2>Runs</h2>
+          <span>{{ selectedJob()?.name || 'Select a job' }}</span>
+        </div>
+      </div>
+
+      <div class="runs">
+        @for (run of runs; track run.id) {
+          <article class="run-row">
+            <div class="run-top">
+              <strong>{{ run.status }}</strong>
+              <span class="run-top-actions">
+                <span>{{ run.trigger }}</span>
+                @if (run.conversation_id) {
+                  <a
+                    pButton
+                    icon="pi pi-comments"
+                    class="row-icon"
+                    title="Open chat"
+                    aria-label="Open chat"
+                    [routerLink]="['/']"
+                    [queryParams]="{ conversation_id: run.conversation_id }"
+                  ></a>
+                }
+              </span>
+            </div>
+            <div class="run-meta">
+              <span>Started: {{ formatDate(run.started_at || run.created_at) }}</span>
+              <span>Done: {{ formatDate(run.completed_at) }}</span>
+              @if (run.email_sent_at) {
+                <span>Email: {{ formatDate(run.email_sent_at) }}</span>
+              }
+            </div>
+            @if (run.last_error) {
+              <pre class="run-error">{{ run.last_error }}</pre>
+            }
+            @if (run.result) {
+              <pre class="run-result">{{ run.result }}</pre>
+            }
+          </article>
+        } @empty {
+          <div class="empty-state">ยังไม่มีประวัติรัน</div>
+        }
+      </div>
+    </section>
+  </main>
+</div>

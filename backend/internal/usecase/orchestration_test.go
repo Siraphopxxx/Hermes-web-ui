@@ -39,6 +39,47 @@ func TestNormalizeOrchestrationMode(t *testing.T) {
 	}
 }
 
+func TestNormalizeOrchestrationJobTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		seconds int
+		want    time.Duration
+	}{
+		{name: "default", seconds: 0, want: orchestrationJobTimeout},
+		{name: "minimum", seconds: 1, want: minOrchestrationJobTimeout},
+		{name: "requested", seconds: 1800, want: 30 * time.Minute},
+		{name: "maximum", seconds: 999999, want: maxOrchestrationJobTimeout},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalizeOrchestrationJobTimeout(tt.seconds); got != tt.want {
+				t.Fatalf("normalizeOrchestrationJobTimeout(%d) = %s, want %s", tt.seconds, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMarshalJobRequestIncludesTimeout(t *testing.T) {
+	got, err := marshalJobRequest("agent-1", "parallel", []map[string]string{
+		{"role": "user", "content": "run scheduled job"},
+	}, 3600)
+	if err != nil {
+		t.Fatalf("marshal job request: %v", err)
+	}
+
+	var payload orchestrationJobRequest
+	if err := json.Unmarshal([]byte(got), &payload); err != nil {
+		t.Fatalf("unmarshal job request: %v", err)
+	}
+	if payload.TimeoutSeconds != 3600 {
+		t.Fatalf("TimeoutSeconds = %d, want 3600", payload.TimeoutSeconds)
+	}
+	if payload.Mode != "parallel" {
+		t.Fatalf("Mode = %q, want parallel", payload.Mode)
+	}
+}
+
 func TestSanitizeTasksAssignsIDsAndFiltersDependencies(t *testing.T) {
 	agents := []entity.Agent{
 		{ID: "coder", Name: "Coder", Role: "coder", Capabilities: "code,go"},
@@ -560,7 +601,7 @@ func TestHubPlannerPromptForbidsSpecialistToolWork(t *testing.T) {
 	hubService := adapterRepo.NewHermesRepository(server.URL, "", "test")
 	hub := &entity.Agent{ID: "hub", Name: "Hub", Role: "orchestrator"}
 	delegates := []entity.Agent{{ID: "researcher", Name: "Researcher", Role: "researcher", Capabilities: "research"}}
-	_, _, err := uc.buildOrchestrationPlan(context.Background(), hubService, hub, delegates, "research the page", []map[string]string{{"role": "user", "content": "research the page"}}, nil, 1, orchestrationModeAuto, "conv-hub-prompt", nil, "root", "Hub")
+	_, _, err := uc.buildOrchestrationPlan(context.Background(), hubService, hub, delegates, "research the page", []map[string]string{{"role": "user", "content": "research the page"}}, nil, 1, orchestrationModeAuto, "conv-hub-prompt", nil, "root", "Hub", agentCallTimeout)
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -2406,7 +2447,7 @@ func TestRetryPreservesPreviousAttemptTrace(t *testing.T) {
 	if err := convRepo.CreateConversation(&entity.Conversation{ID: convID, AgentID: hub.ID, Title: "retry-preserve", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
-	requestJSON, err := marshalJobRequest(hub.ID, "parallel", []map[string]string{{"role": "user", "content": "retry"}})
+	requestJSON, err := marshalJobRequest(hub.ID, "parallel", []map[string]string{{"role": "user", "content": "retry"}}, 0)
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}

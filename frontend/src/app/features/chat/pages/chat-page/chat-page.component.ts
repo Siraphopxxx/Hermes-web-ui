@@ -1,6 +1,7 @@
 import { Component, ElementRef, HostListener, ViewChild, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute, Router } from '@angular/router';
 import { ButtonModule } from 'primeng/button';
 import { TextareaModule } from 'primeng/textarea';
 
@@ -168,7 +169,9 @@ export class ChatPageComponent {
     public store: ChatStore,
     public themeService: ThemeService,
     private chatService: ChatService,
-    private agentService: AgentService
+    private agentService: AgentService,
+    private route: ActivatedRoute,
+    private router: Router
   ) {
     // ⭐ Auto-scroll ทุกครั้งที่ messages เปลี่ยน (ระหว่าง streaming)
     effect(() => {
@@ -212,6 +215,19 @@ export class ChatPageComponent {
     this.restoreAdminToken();
     this.loadAgents();
     this.refreshMetrics();
+    const conversationId = this.route.snapshot.queryParamMap.get('conversation_id')
+      || this.route.snapshot.queryParamMap.get('conversation');
+    if (conversationId) {
+      this.chatPinnedToLatest = true;
+      setTimeout(() => this.chatService.loadConversationMessages(conversationId));
+    }
+  }
+
+  openScheduledJobs(event: MouseEvent): void {
+    event.preventDefault();
+    this.router.navigate(['/scheduled'], {
+      queryParams: { refresh: Date.now() },
+    });
   }
 
   loadAgents(): void {
@@ -1256,7 +1272,7 @@ export class ChatPageComponent {
   }
 
   graphViewBox(layout?: MonitorGraphLayout): string {
-    const graphLayout = layout || this.createGraphLayout(this.activeMonitorHandoffs(), this.graphId(this.resolveGraphCenterName()));
+    const graphLayout = layout || this.createGraphLayout(this.activeMonitorHandoffs(), this.graphId(this.resolveGraphCenterName(), true));
     const size = graphLayout.size / this.graphZoom;
     const origin = (graphLayout.size - size) / 2;
     return `${origin} ${origin} ${size} ${size}`;
@@ -1299,7 +1315,7 @@ export class ChatPageComponent {
     }
 
     return this.store.orchestrationEvents()
-      .filter((event) => this.graphId(event.from_agent || '') === selectedId || this.graphId(event.to_agent || '') === selectedId)
+      .filter((event) => this.graphId(event.from_agent || '', true) === selectedId || this.graphId(event.to_agent || '', true) === selectedId)
       .slice(-6)
       .reverse();
   }
@@ -1377,18 +1393,19 @@ export class ChatPageComponent {
     const activeHandoffs = this.activeMonitorHandoffs(events);
 
     const addNode = (name?: string, fallbackRole = 'agent', isHub = false, status: MonitorGraphStatus = 'idle') => {
-      const cleanName = name?.trim();
+      const cleanName = this.normalizeGraphAgentName(name || '');
       if (!cleanName) {
         return;
       }
 
       const existingAgent = agents.find((agent) => agent.name === cleanName);
-      const id = this.graphId(cleanName);
+      const id = this.graphId(cleanName, false);
       const current = nodeMeta.get(id);
+      const displayName = this.graphDisplayName(cleanName, current?.name);
       nodeMeta.set(id, {
-        name: cleanName,
+        name: displayName,
         role: existingAgent?.role || current?.role || fallbackRole,
-        isHub: isHub || current?.isHub || cleanName === centerName,
+        isHub: isHub || current?.isHub || cleanName === this.normalizeGraphAgentName(centerName),
         status: this.mergeGraphStatus(current?.status || 'idle', status),
       });
     };
@@ -1399,7 +1416,7 @@ export class ChatPageComponent {
       addNode(handoff.to, handoff.toRole || 'agent', false, handoff.status);
     }
 
-    const centerId = this.graphId(centerName);
+    const centerId = this.graphId(centerName, true);
     const layout = this.createGraphLayout(activeHandoffs, centerId);
     const positions = this.layoutGraphPositions(centerId, nodeMeta, activeHandoffs, layout);
     const nodes = [...nodeMeta.entries()]
@@ -1421,8 +1438,8 @@ export class ChatPageComponent {
     const edges: MonitorGraphEdge[] = [];
 
     for (const handoff of activeHandoffs) {
-      const from = nodeById.get(this.graphId(handoff.from));
-      const to = nodeById.get(this.graphId(handoff.to));
+      const from = nodeById.get(this.graphId(handoff.from, true));
+      const to = nodeById.get(this.graphId(handoff.to, true));
       if (!from || !to) {
         continue;
       }
@@ -1508,8 +1525,8 @@ export class ChatPageComponent {
     const outgoing = new Map<string, string[]>();
 
     for (const handoff of handoffs) {
-      const fromId = this.graphId(handoff.from);
-      const toId = this.graphId(handoff.to);
+      const fromId = this.graphId(handoff.from, true);
+      const toId = this.graphId(handoff.to, true);
       const children = outgoing.get(fromId) || [];
       if (!children.includes(toId) && toId !== fromId) {
         children.push(toId);
@@ -1547,8 +1564,8 @@ export class ChatPageComponent {
     const outgoing = new Map<string, string[]>();
 
     for (const handoff of handoffs) {
-      const fromId = this.graphId(handoff.from);
-      const toId = this.graphId(handoff.to);
+      const fromId = this.graphId(handoff.from, true);
+      const toId = this.graphId(handoff.to, true);
       const children = outgoing.get(fromId) || [];
       if (!children.includes(toId)) {
         children.push(toId);
@@ -1785,12 +1802,39 @@ export class ChatPageComponent {
   }
 
   private handoffKey(from: string, to: string, round?: number): string {
-    return `${round || 0}:${this.graphId(from)}->${this.graphId(to)}`;
+    return `${round || 0}:${this.graphId(from, true)}->${this.graphId(to, true)}`;
   }
 
-  private graphId(name: string): string {
-    const normalized = name.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+  private graphId(name: string, normalizeHub = false): string {
+    const source = normalizeHub ? this.normalizeGraphAgentName(name) : name;
+    const normalized = source.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
     return normalized || `agent-${this.hashString(name)}`;
+  }
+
+  private normalizeGraphAgentName(name: string): string {
+    const cleanName = (name || '').trim();
+    const normalized = cleanName.toLowerCase().replace(/\s+/g, ' ');
+    if (
+      normalized === 'hub'
+      || normalized === 'default hub'
+      || normalized === 'parent'
+      || normalized === 'hub main'
+      || normalized === 'hub-main'
+      || normalized === 'hub (main)'
+    ) {
+      return this.resolveGraphCenterName();
+    }
+    return cleanName;
+  }
+
+  private graphDisplayName(name: string, currentName?: string): string {
+    if (!currentName) {
+      return name;
+    }
+    if (currentName.length >= name.length) {
+      return currentName;
+    }
+    return name;
   }
 
   private hashString(value: string): string {

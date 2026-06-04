@@ -28,6 +28,21 @@ type Config struct {
 	// Artifact storage
 	ArtifactStorageDir string
 	PublicBaseURL      string
+
+	// Email delivery
+	SMTPHost      string
+	SMTPPort      int
+	SMTPUsername  string
+	SMTPPassword  string
+	SMTPFrom      string
+	SMTPFromName  string
+	SMTPUseTLS    bool
+	SMTPStartTLS  bool
+	SMTPTimeoutMS int
+
+	// Scheduled jobs
+	SchedulerTimezone    string
+	SchedulerTickSeconds int
 }
 
 // Load reads configuration from .env file and environment variables.
@@ -47,6 +62,17 @@ func Load() *Config {
 		OrchestrationWorkers: getEnvInt("ORCHESTRATION_WORKERS", 2),
 		ArtifactStorageDir:   getEnv("ARTIFACT_STORAGE_DIR", "artifacts"),
 		PublicBaseURL:        getEnv("PUBLIC_BASE_URL", "http://localhost:3000"),
+		SMTPHost:             getEnv("SMTP_HOST", ""),
+		SMTPPort:             getEnvInt("SMTP_PORT", 587),
+		SMTPUsername:         getEnv("SMTP_USERNAME", ""),
+		SMTPPassword:         getEnv("SMTP_PASSWORD", ""),
+		SMTPFrom:             getEnv("SMTP_FROM", ""),
+		SMTPFromName:         getEnv("SMTP_FROM_NAME", "Hermes"),
+		SMTPUseTLS:           getEnvBool("SMTP_USE_TLS", false),
+		SMTPStartTLS:         getEnvBool("SMTP_STARTTLS", true),
+		SMTPTimeoutMS:        getEnvInt("SMTP_TIMEOUT_MS", 10000),
+		SchedulerTimezone:    getEnv("SCHEDULER_TIMEZONE", "Asia/Bangkok"),
+		SchedulerTickSeconds: getEnvInt("SCHEDULER_TICK_SECONDS", 30),
 	}
 }
 
@@ -64,6 +90,18 @@ func getEnvInt(key string, defaultValue int) int {
 		return defaultValue
 	}
 	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return defaultValue
+	}
+	return parsed
+}
+
+func getEnvBool(key string, defaultValue bool) bool {
+	value, exists := os.LookupEnv(key)
+	if !exists || value == "" {
+		return defaultValue
+	}
+	parsed, err := strconv.ParseBool(value)
 	if err != nil {
 		return defaultValue
 	}

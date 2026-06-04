@@ -182,6 +182,15 @@
       <button
         type="button"
         class="new-chat-btn"
+        style="margin-bottom: 8px; text-decoration: none"
+        (click)="openScheduledJobs($event)"
+      >
+        <i class="pi pi-calendar-clock"></i>
+        <span>Scheduled Jobs</span>
+      </button>
+      <button
+        type="button"
+        class="new-chat-btn"
         (click)="newChat()"
       >
         <i class="pi pi-plus"></i>

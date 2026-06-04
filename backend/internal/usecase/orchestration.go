@@ -528,6 +528,10 @@ func (uc *ChatUseCase) orchestrateMessageWithContext(ctx context.Context, conver
 }
 
 func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversationID string, agentID string, mode orchestrationMode, messages []map[string]string, emit OrchestrationEmitter, streamFinal bool, jobID string) (finalAnswer string, finalErr error) {
+	return uc.orchestrateMessageWithJobTimeout(ctx, conversationID, agentID, mode, messages, emit, streamFinal, jobID, 0)
+}
+
+func (uc *ChatUseCase) orchestrateMessageWithJobTimeout(ctx context.Context, conversationID string, agentID string, mode orchestrationMode, messages []map[string]string, emit OrchestrationEmitter, streamFinal bool, jobID string, callTimeout time.Duration) (finalAnswer string, finalErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -545,12 +549,19 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 
 	delegates := filterDelegateAgents(agents, hub)
 	hubName := displayHubName(hub)
+	hubTimeout := agentCallTimeout
+	if hub != nil {
+		hubTimeout = agentConfig(*hub).Timeout
+	}
+	if callTimeout > hubTimeout {
+		hubTimeout = callTimeout
+	}
 	rootCallID := jobID
 	var inlineJob *entity.OrchestrationJob
 	if rootCallID == "" {
 		rootCallID = uuid.New().String()
 		if uc.orchestrationRepo != nil && conversationID != "" {
-			requestJSON, err := marshalJobRequest(agentID, string(mode), messages)
+			requestJSON, err := marshalJobRequest(agentID, string(mode), messages, 0)
 			if err == nil {
 				now := time.Now()
 				inlineJob = &entity.OrchestrationJob{
@@ -597,7 +608,7 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 	if len(delegates) == 0 {
 		emitToolProgress(emit, "🧭", "No specialist agents registered, answering directly")
 		uc.emitMonitorCallEvent(conversationID, emit, 0, "fallback", "skipped", rootCallID, "", hubName, "", "", "No specialist agents", "Answering directly because no non-hub agents are registered.")
-		return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "Direct hub fallback", messages, hubService, emit, streamFinal, runtime, aiCallAuditContext{
+		return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "Direct hub fallback", messages, hubService, emit, streamFinal, runtime, hubTimeout, aiCallAuditContext{
 			ConversationID: conversationID,
 			Round:          0,
 			CallID:         rootCallID,
@@ -635,13 +646,13 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 				break
 			}
 
-			plan, planText, err := uc.buildOrchestrationPlan(runtime.context(), hubService, hub, availableDelegates, userRequest, planHistory, results, round, mode, conversationID, emit, rootCallID, hubName)
+			plan, planText, err := uc.buildOrchestrationPlan(runtime.context(), hubService, hub, availableDelegates, userRequest, planHistory, results, round, mode, conversationID, emit, rootCallID, hubName, hubTimeout)
 			if err != nil || len(plan.Tasks) == 0 {
 				if err != nil {
 					emitToolProgress(emit, "⚠️", "Planner fallback: "+err.Error())
 					uc.emitMonitorCallEvent(conversationID, emit, round, "planning", "error", rootCallID, "", hubName, "", "", "Planner fallback", err.Error())
 					if len(results) == 0 {
-						return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "Planner fallback answer", messages, hubService, emit, streamFinal, runtime, aiCallAuditContext{
+						return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "Planner fallback answer", messages, hubService, emit, streamFinal, runtime, hubTimeout, aiCallAuditContext{
 							ConversationID: conversationID,
 							Round:          round,
 							CallID:         rootCallID,
@@ -691,7 +702,7 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 	}
 	if len(results) == 0 {
 		uc.emitMonitorCallEvent(conversationID, emit, 0, "fallback", "skipped", rootCallID, "", hubName, "", "", "No usable specialist results", "Answering directly with the hub.")
-		return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "No usable specialist results answer", messages, hubService, emit, streamFinal, runtime, aiCallAuditContext{
+		return uc.answerDirectHubFallback(runtime.context(), conversationID, rootCallID, hubName, "No usable specialist results answer", messages, hubService, emit, streamFinal, runtime, hubTimeout, aiCallAuditContext{
 			ConversationID: conversationID,
 			Round:          0,
 			CallID:         rootCallID,
@@ -744,7 +755,7 @@ func (uc *ChatUseCase) orchestrateMessageWithJob(ctx context.Context, conversati
 		},
 	}
 
-	finalAnswer, err = uc.answerWithHub(runtime.context(), hubService, finalMessages, emit, streamFinal, aiCallAuditContext{
+	finalAnswer, err = uc.answerWithHubTimeout(runtime.context(), hubService, finalMessages, emit, streamFinal, hubTimeout, aiCallAuditContext{
 		ConversationID: conversationID,
 		Round:          0,
 		CallID:         rootCallID,
@@ -807,10 +818,10 @@ func (uc *ChatUseCase) runSpecialistTasks(conversationID string, emit Orchestrat
 	return uc.runParallelAgentTasks(conversationID, emit, round, parentCallID, hubName, delegates, userRequest, tasks, 1, map[string]bool{}, runtime, maxParallelHubCalls)
 }
 
-func (uc *ChatUseCase) answerDirectHubFallback(ctx context.Context, conversationID string, rootCallID string, hubName string, label string, messages []map[string]string, hubService service.AIService, emit OrchestrationEmitter, streamFinal bool, runtime *orchestrationRuntime, audit aiCallAuditContext) (string, error) {
+func (uc *ChatUseCase) answerDirectHubFallback(ctx context.Context, conversationID string, rootCallID string, hubName string, label string, messages []map[string]string, hubService service.AIService, emit OrchestrationEmitter, streamFinal bool, runtime *orchestrationRuntime, timeout time.Duration, audit aiCallAuditContext) (string, error) {
 	userRequest := lastUserMessage(messages)
 	fallbackMessages := uc.withDirectHubArtifactGuidance(messages, conversationID, rootCallID, audit.Round)
-	rawAnswer, err := uc.answerWithHub(ctx, hubService, fallbackMessages, emit, false, audit)
+	rawAnswer, err := uc.answerWithHubTimeout(ctx, hubService, fallbackMessages, emit, false, timeout, audit)
 	if err != nil {
 		return "", err
 	}
@@ -1655,8 +1666,15 @@ func sendMessageWithTimeoutTrace(ctx context.Context, aiService service.AIServic
 }
 
 func (uc *ChatUseCase) answerWithHub(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, stream bool, audits ...aiCallAuditContext) (string, error) {
+	return uc.answerWithHubTimeout(ctx, aiService, messages, emit, stream, agentCallTimeout, audits...)
+}
+
+func (uc *ChatUseCase) answerWithHubTimeout(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, stream bool, timeout time.Duration, audits ...aiCallAuditContext) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = agentCallTimeout
 	}
 	var audit *aiCallAuditContext
 	if len(audits) > 0 {
@@ -1684,7 +1702,7 @@ func (uc *ChatUseCase) answerWithHub(ctx context.Context, aiService service.AISe
 		}
 		return output, err
 	}
-	return uc.sendMessageWithTimeout(ctx, aiService, messages, emit, agentCallTimeout, audit)
+	return uc.sendMessageWithTimeout(ctx, aiService, messages, emit, timeout, audit)
 }
 
 func streamAssistantMessage(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter) (string, error) {
@@ -1785,6 +1803,7 @@ func (uc *ChatUseCase) buildOrchestrationPlan(
 	emit OrchestrationEmitter,
 	rootCallID string,
 	hubName string,
+	hubTimeout time.Duration,
 ) (orchestrationPlan, string, error) {
 	agentCatalog, err := json.MarshalIndent(agentCatalog(delegates), "", "  ")
 	if err != nil {
@@ -1872,7 +1891,7 @@ User request:
 	planText, err := uc.sendMessageWithTimeout(ctx, hubService, []map[string]string{
 		{"role": "system", "content": hubBrief},
 		{"role": "user", "content": plannerPrompt},
-	}, emit, agentCallTimeout, &aiCallAuditContext{
+	}, emit, hubTimeout, &aiCallAuditContext{
 		ConversationID: conversationID,
 		Round:          round,
 		CallID:         rootCallID,
