@@ -1,5 +1,5 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { BlackboardEntry, ChatMessage, Conversation, OrchestrationEvent, OrchestrationJob, OrchestrationMetrics, OrchestrationMode } from '../../../shared/models/chat-message.model';
+import { BlackboardEntry, ChatMessage, Conversation, OrchestrationArtifact, OrchestrationEvent, OrchestrationJob, OrchestrationMetrics, OrchestrationMode } from '../../../shared/models/chat-message.model';
 import { Agent } from '../../../shared/models/agent.model';
 
 @Injectable({ providedIn: 'root' })
@@ -16,6 +16,7 @@ export class ChatStore {
   private readonly _orchestrationMode = signal<OrchestrationMode>('auto');
   private readonly _orchestrationEvents = signal<OrchestrationEvent[]>([]);
   private readonly _blackboardEntries = signal<BlackboardEntry[]>([]);
+  private readonly _orchestrationArtifacts = signal<OrchestrationArtifact[]>([]);
   private readonly _orchestrationJobs = signal<OrchestrationJob[]>([]);
   private readonly _orchestrationMetrics = signal<OrchestrationMetrics | null>(null);
   private readonly _monitorLoading = signal(false);
@@ -33,6 +34,7 @@ export class ChatStore {
   readonly orchestrationMode = this._orchestrationMode.asReadonly();
   readonly orchestrationEvents = this._orchestrationEvents.asReadonly();
   readonly blackboardEntries = this._blackboardEntries.asReadonly();
+  readonly orchestrationArtifacts = this._orchestrationArtifacts.asReadonly();
   readonly orchestrationJobs = this._orchestrationJobs.asReadonly();
   readonly orchestrationMetrics = this._orchestrationMetrics.asReadonly();
   readonly monitorLoading = this._monitorLoading.asReadonly();
@@ -45,6 +47,7 @@ export class ChatStore {
   readonly hasMessages = computed(() => this._messages().length > 0);
   readonly hasOrchestrationEvents = computed(() => this._orchestrationEvents().length > 0);
   readonly hasBlackboardEntries = computed(() => this._blackboardEntries().length > 0);
+  readonly hasOrchestrationArtifacts = computed(() => this._orchestrationArtifacts().length > 0);
   readonly hasOrchestrationJobs = computed(() => this._orchestrationJobs().length > 0);
 
   addMessage(message: ChatMessage): void {
@@ -165,6 +168,7 @@ export class ChatStore {
   clearOrchestrationEvents(): void {
     this._orchestrationEvents.set([]);
     this._blackboardEntries.set([]);
+    this._orchestrationArtifacts.set([]);
   }
 
   clearMonitorData(includeJobs = false): void {
@@ -185,6 +189,10 @@ export class ChatStore {
 
   setBlackboardEntries(entries: BlackboardEntry[]): void {
     this._blackboardEntries.set(entries);
+  }
+
+  setOrchestrationArtifacts(artifacts: OrchestrationArtifact[]): void {
+    this._orchestrationArtifacts.set(artifacts);
   }
 
   addBlackboardEntry(entry: BlackboardEntry): void {

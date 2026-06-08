@@ -1,7 +1,22 @@
 import { Injectable } from '@angular/core';
 import { API_ENDPOINTS } from '../../../core/constants/api.constants';
 import { hermesFetchHeaders } from '../../../core/interceptors/hermes-auth.interceptor';
-import { BlackboardEntry, ChatMessage, Conversation, OrchestrationEvent, OrchestrationJob, OrchestrationMetrics, OrchestrationReplay, OrchestrationTask } from '../../../shared/models/chat-message.model';
+import {
+  BlackboardEntry,
+  ChatMessage,
+  Conversation,
+  OrchestrationArtifact,
+  OrchestrationEvent,
+  OrchestrationJob,
+  OrchestrationMetrics,
+  OrchestrationReplay,
+  OrchestrationTask,
+  StoredArtifact,
+} from '../../../shared/models/chat-message.model';
+import {
+  artifactIdFromDownloadUrl,
+  normalizeArtifactDownloadUrl,
+} from '../../../shared/utils/artifact-url.util';
 import { ChatStore } from '../state/chat.store';
 
 interface LoadConversationOptions {
@@ -65,13 +80,13 @@ export class ChatService {
       const response = await fetch(API_ENDPOINTS.chatStream, {
         method: 'POST',
         headers: hermesFetchHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ 
-          message: userMessage, 
+        body: JSON.stringify({
+          message: userMessage,
           history,
           conversation_id: activeConvId,
           agent_id: this.store.selectedAgentId(),
           orchestrate: this.store.orchestrationEnabled(),
-          orchestration_mode: this.store.orchestrationMode()
+          orchestration_mode: this.store.orchestrationMode(),
         }),
         signal: this.abortController.signal,
       });
@@ -92,7 +107,7 @@ export class ChatService {
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        
+
         // Process complete events separated by \n\n
         const events = buffer.split('\n\n');
         // Keep the last partial event in the buffer
@@ -101,14 +116,14 @@ export class ChatService {
         for (const event of events) {
           let eventType = 'message';
           const lines = event.split('\n');
-          
+
           for (const line of lines) {
             if (line.startsWith('event: ')) {
               eventType = line.slice(7).trim();
             } else if (line.startsWith('data: ')) {
               const dataStr = line.slice(6).trim();
               if (dataStr === '[DONE]') continue;
-              
+
               if (eventType === 'conversation.id') {
                 try {
                   const parsed = JSON.parse(dataStr);
@@ -118,31 +133,31 @@ export class ChatService {
                   if (parsed.agent_id) {
                     this.store.setSelectedAgent(parsed.agent_id);
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'hermes.tool.progress') {
                 try {
                   const parsed = JSON.parse(dataStr);
                   if (parsed.label) {
                     this.store.updateLastAssistantTool({
                       emoji: parsed.emoji || '⚙️',
-                      label: parsed.label
+                      label: parsed.label,
                     });
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'hermes.orchestration.event') {
                 try {
                   const parsed = JSON.parse(dataStr);
                   if (parsed.label) {
                     this.store.addOrchestrationEvent(parsed);
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'hermes.blackboard.entry') {
                 try {
                   const parsed = JSON.parse(dataStr);
                   if (parsed.id && parsed.key) {
                     this.store.addBlackboardEntry(parsed);
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'response.output_text.delta') {
                 try {
                   const parsed = JSON.parse(dataStr);
@@ -150,14 +165,14 @@ export class ChatService {
                     accumulatedContent += parsed.delta;
                     this.store.updateLastAssistantMessage(accumulatedContent);
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'response.reasoning.delta') {
                 try {
                   const parsed = JSON.parse(dataStr);
                   if (parsed.delta) {
                     this.store.updateLastAssistantReasoning(parsed.delta);
                   }
-                } catch (e) { }
+                } catch (e) {}
               } else if (eventType === 'response.completed') {
                 try {
                   const parsed = JSON.parse(dataStr);
@@ -166,10 +181,10 @@ export class ChatService {
                     this.store.updateLastAssistantStats(latencyMs, {
                       input: parsed.response.usage.input_tokens || 0,
                       output: parsed.response.usage.output_tokens || 0,
-                      total: parsed.response.usage.total_tokens || 0
+                      total: parsed.response.usage.total_tokens || 0,
                     });
                   }
-                } catch (e) { }
+                } catch (e) {}
               }
             }
           }
@@ -189,7 +204,7 @@ export class ChatService {
       }
 
       this.store.updateLastAssistantMessage(
-        `⚠️ ${error?.message || 'ไม่สามารถเชื่อมต่อกับ AI ได้ กรุณาลองใหม่อีกครั้ง'}`
+        `⚠️ ${error?.message || 'ไม่สามารถเชื่อมต่อกับ AI ได้ กรุณาลองใหม่อีกครั้ง'}`,
       );
       this.store.finalizeLastAssistantMessage();
     } finally {
@@ -201,7 +216,9 @@ export class ChatService {
 
   async loadConversations(agentId?: string): Promise<void> {
     try {
-      const url = agentId ? `${API_ENDPOINTS.conversations}?agent_id=${agentId}` : API_ENDPOINTS.conversations;
+      const url = agentId
+        ? `${API_ENDPOINTS.conversations}?agent_id=${agentId}`
+        : API_ENDPOINTS.conversations;
       const response = await fetch(url, { headers: hermesFetchHeaders() });
       if (response.ok) {
         const result = await response.json();
@@ -228,7 +245,9 @@ export class ChatService {
     }
 
     try {
-      const response = await fetch(`${API_ENDPOINTS.conversations}/${id}`, { headers: hermesFetchHeaders() });
+      const response = await fetch(`${API_ENDPOINTS.conversations}/${id}`, {
+        headers: hermesFetchHeaders(),
+      });
       if (!response.ok) {
         throw new Error(await this.readErrorMessage(response));
       }
@@ -259,14 +278,16 @@ export class ChatService {
         id: m.id,
         role: m.role,
         content: m.content,
-        timestamp: new Date(m.created_at)
+        timestamp: new Date(m.created_at),
       }));
 
       this.store.setMessages(messages);
       this.store.setOrchestrationEvents(this.mapTasksToEvents(conversation.tasks || []));
       this.store.setBlackboardEntries(this.mapTasksToBlackboardEntries(conversation.tasks || []));
+      this.store.setOrchestrationArtifacts(this.mapTasksToArtifacts(conversation.tasks || []));
       this.store.setMonitorError(null);
       void this.loadOrchestrationJobs(conversation.id, { background: true });
+      void this.loadOrchestrationReplay(conversation.id, { background: true });
     } catch (e) {
       console.error('Failed to load conversation messages', e);
       if (!refreshOnly || this.isActiveConversation(id)) {
@@ -339,7 +360,7 @@ export class ChatService {
     userMessage: string,
     history: { role: string; content: string }[],
     activeConvId: string | null,
-    startTime: number
+    startTime: number,
   ): Promise<void> {
     const response = await fetch(API_ENDPOINTS.chatJobs, {
       method: 'POST',
@@ -404,7 +425,10 @@ export class ChatService {
     throw new Error(job.last_error || `Job ended with status ${job.status}`);
   }
 
-  private async pollJobUntilTerminal(jobId: string, conversationId: string): Promise<OrchestrationJob> {
+  private async pollJobUntilTerminal(
+    jobId: string,
+    conversationId: string,
+  ): Promise<OrchestrationJob> {
     const terminalStatuses = new Set(['completed', 'failed', 'cancelled', 'paused']);
     const maxConsecutiveMisses = 10;
     const maxPollMs = 30 * 60 * 1000;
@@ -449,7 +473,7 @@ export class ChatService {
       return null;
     }
     const result = await response.json();
-    return result.success && result.data ? result.data as OrchestrationJob : null;
+    return result.success && result.data ? (result.data as OrchestrationJob) : null;
   }
 
   private delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -459,14 +483,21 @@ export class ChatService {
         return;
       }
 
-      signal.addEventListener('abort', () => {
-        window.clearTimeout(timeout);
-        reject(new DOMException('Aborted', 'AbortError'));
-      }, { once: true });
+      signal.addEventListener(
+        'abort',
+        () => {
+          window.clearTimeout(timeout);
+          reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true },
+      );
     });
   }
 
-  async loadOrchestrationJobs(conversationId = this.store.activeConversationId() ?? undefined, options: MonitorLoadOptions = {}): Promise<void> {
+  async loadOrchestrationJobs(
+    conversationId = this.store.activeConversationId() ?? undefined,
+    options: MonitorLoadOptions = {},
+  ): Promise<void> {
     if (!conversationId) {
       this.store.setOrchestrationJobs([]);
       return;
@@ -478,9 +509,12 @@ export class ChatService {
     }
 
     try {
-      const response = await fetch(`${API_ENDPOINTS.chatJobs}?conversation_id=${encodeURIComponent(conversationId)}`, {
-        headers: hermesFetchHeaders(),
-      });
+      const response = await fetch(
+        `${API_ENDPOINTS.chatJobs}?conversation_id=${encodeURIComponent(conversationId)}`,
+        {
+          headers: hermesFetchHeaders(),
+        },
+      );
       if (!response.ok) {
         throw new Error(await this.readErrorMessage(response));
       }
@@ -504,7 +538,10 @@ export class ChatService {
     }
   }
 
-  async loadOrchestrationReplay(conversationId = this.store.activeConversationId() ?? undefined, options: MonitorLoadOptions = {}): Promise<void> {
+  async loadOrchestrationReplay(
+    conversationId = this.store.activeConversationId() ?? undefined,
+    options: MonitorLoadOptions = {},
+  ): Promise<void> {
     if (!conversationId) {
       this.store.clearMonitorData(true);
       return;
@@ -531,6 +568,12 @@ export class ChatService {
         this.store.setOrchestrationJobs(this.sortJobs(replay.jobs || []));
         this.store.setOrchestrationEvents(this.mapTasksToEvents(replay.tasks || []));
         this.store.setBlackboardEntries(this.mapTasksToBlackboardEntries(replay.tasks || []));
+        this.store.setOrchestrationArtifacts(
+          this.mergeArtifacts(
+            this.mapTasksToArtifacts(replay.tasks || []),
+            this.mapStoredArtifacts(replay.artifacts || []),
+          ),
+        );
         this.store.setMonitorError(null);
       }
     } catch (e) {
@@ -545,7 +588,10 @@ export class ChatService {
     }
   }
 
-  async controlOrchestrationJob(jobId: string, action: 'cancel' | 'pause' | 'resume' | 'retry'): Promise<void> {
+  async controlOrchestrationJob(
+    jobId: string,
+    action: 'cancel' | 'pause' | 'resume' | 'retry',
+  ): Promise<void> {
     try {
       const response = await fetch(`${API_ENDPOINTS.chatJobs}/${jobId}/${action}`, {
         method: 'POST',
@@ -602,7 +648,7 @@ export class ChatService {
         if (text) {
           return text;
         }
-      } catch (inner) { }
+      } catch (inner) {}
     }
     return `HTTP error! status: ${response.status}`;
   }
@@ -611,11 +657,12 @@ export class ChatService {
     const eventsById = new Map<string, OrchestrationEvent>();
 
     for (const task of tasks) {
-      if (task.kind === 'blackboard') {
+      if (task.kind === 'blackboard' || task.kind === 'artifact') {
         continue;
       }
 
       const timestamp = task.completed_at || task.updated_at || task.created_at;
+      const metadata = this.parseTaskMetadata(task.metadata);
       eventsById.set(task.id, {
         id: task.id,
         call_id: task.call_id,
@@ -628,6 +675,7 @@ export class ChatService {
         to_role: task.to_role,
         label: task.round > 0 ? `Round ${task.round}: ${task.label}` : task.label,
         detail: task.detail,
+        full_detail: metadata['full_detail'],
         timestamp,
       });
     }
@@ -661,12 +709,140 @@ export class ChatService {
       }));
   }
 
+  private mapTasksToArtifacts(tasks: OrchestrationTask[]): OrchestrationArtifact[] {
+    return tasks
+      .filter((task) => task.kind === 'artifact')
+      .flatMap((task) => {
+        const metadata = this.parseTaskMetadata(task.metadata);
+        const rawArtifact = metadata['artifact'];
+        const artifact =
+          rawArtifact && typeof rawArtifact === 'object'
+            ? (rawArtifact as Record<string, any>)
+            : {};
+        const content = this.stringFromMetadata(artifact['content']);
+        const contentBase64 = this.stringFromMetadata(artifact['content_base64']);
+        const rawDownloadUrl =
+          this.stringFromMetadata(artifact['download_url']) ||
+          this.stringFromMetadata(metadata['download_url']);
+        const artifactId =
+          this.stringFromMetadata(artifact['id']) ||
+          this.stringFromMetadata(metadata['artifact_id']) ||
+          this.artifactIdFromDownloadUrl(rawDownloadUrl);
+        const downloadUrl = this.downloadUrlForArtifact(rawDownloadUrl, artifactId);
+        const path =
+          this.stringFromMetadata(artifact['path']) ||
+          this.stringFromMetadata(artifact['filename']) ||
+          this.stringFromMetadata(artifact['name']);
+        const type =
+          this.stringFromMetadata(artifact['type']) || this.stringFromMetadata(artifact['kind']);
+        const mimeType =
+          this.stringFromMetadata(artifact['mime_type']) ||
+          this.stringFromMetadata(metadata['mime_type']);
+        const hasFilePayload = !!artifactId || !!downloadUrl || !!content || !!contentBase64;
+        const hasFileIdentity = !!path && (!!type || !!mimeType || hasFilePayload);
+        if (!hasFilePayload && !hasFileIdentity) {
+          return [];
+        }
+        return [
+          {
+            id: task.id,
+            artifact_id: artifactId,
+            call_id: task.call_id,
+            round: task.round,
+            agent_name: task.from_agent,
+            role: task.to_role,
+            label: task.label,
+            path,
+            type,
+            mime_type: mimeType,
+            size_bytes:
+              this.numberFromMetadata(artifact['size_bytes']) ||
+              this.numberFromMetadata(metadata['size_bytes']),
+            checksum_sha256:
+              this.stringFromMetadata(artifact['checksum_sha256']) ||
+              this.stringFromMetadata(metadata['checksum_sha256']),
+            download_url: downloadUrl,
+            source_path: this.stringFromMetadata(artifact['source_path']),
+            purpose:
+              this.stringFromMetadata(artifact['purpose']) ||
+              this.stringFromMetadata(artifact['description']),
+            content,
+            content_base64: contentBase64,
+            preview: this.stringFromMetadata(artifact['preview']) || task.detail || '',
+            how_to_run: this.stringFromMetadata(artifact['how_to_run']),
+            status: task.status,
+            metadata,
+            timestamp: task.completed_at || task.updated_at || task.created_at,
+          },
+        ];
+      })
+      .sort(
+        (left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime(),
+      );
+  }
+
+  private mapStoredArtifacts(artifacts: StoredArtifact[]): OrchestrationArtifact[] {
+    return artifacts.map((artifact) => ({
+      id: `stored-${artifact.id}`,
+      artifact_id: artifact.id,
+      call_id: artifact.call_id,
+      round: artifact.round,
+      agent_name: artifact.agent_name,
+      role: artifact.role,
+      label: artifact.filename,
+      path: artifact.filename,
+      type: artifact.type,
+      mime_type: artifact.mime_type,
+      size_bytes: artifact.size_bytes,
+      checksum_sha256: artifact.checksum_sha256,
+      download_url: this.downloadUrlForArtifact(artifact.download_url, artifact.id),
+      source_path: artifact.source_path,
+      purpose: artifact.purpose,
+      content: '',
+      preview: artifact.preview || '',
+      how_to_run: artifact.how_to_run,
+      status: artifact.status,
+      metadata: this.parseTaskMetadata(artifact.metadata),
+      timestamp: artifact.updated_at || artifact.created_at,
+    }));
+  }
+
+  private mergeArtifacts(
+    taskArtifacts: OrchestrationArtifact[],
+    storedArtifacts: OrchestrationArtifact[],
+  ): OrchestrationArtifact[] {
+    const byKey = new Map<string, OrchestrationArtifact>();
+    for (const artifact of [...taskArtifacts, ...storedArtifacts]) {
+      const key =
+        artifact.artifact_id || `${artifact.call_id || ''}:${artifact.path || artifact.label}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, artifact);
+        continue;
+      }
+      byKey.set(key, {
+        ...existing,
+        ...artifact,
+        content: existing.content || artifact.content,
+        content_base64: existing.content_base64 || artifact.content_base64,
+        preview: existing.preview || artifact.preview,
+        download_url: this.downloadUrlForArtifact(
+          artifact.download_url || existing.download_url,
+          artifact.artifact_id || existing.artifact_id,
+        ),
+      });
+    }
+    return [...byKey.values()].sort(
+      (left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime(),
+    );
+  }
+
   private blackboardCategoryFromTask(task: OrchestrationTask): string {
     const metadata = this.parseTaskMetadata(task.metadata);
     return metadata['category'] || metadata['type'] || 'agent_result';
   }
 
-  private parseTaskMetadata(metadata?: string): Record<string, string> {
+  private parseTaskMetadata(metadata?: string): Record<string, any> {
     if (!metadata) {
       return {};
     }
@@ -678,14 +854,42 @@ export class ChatService {
     }
   }
 
+  private stringFromMetadata(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  private numberFromMetadata(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    }
+    return undefined;
+  }
+
+  private downloadUrlForArtifact(downloadUrl?: string, artifactId?: string): string | undefined {
+    return normalizeArtifactDownloadUrl(downloadUrl, artifactId);
+  }
+
+  private artifactIdFromDownloadUrl(url?: string): string | undefined {
+    return artifactIdFromDownloadUrl(url);
+  }
+
   private blackboardKeyFromTask(task: OrchestrationTask): string {
     const shortID = task.call_id ? task.call_id.slice(0, 8) : task.id.slice(0, 8);
-    const label = (task.label || 'entry').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const label = (task.label || 'entry')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
     return `${label || 'entry'}_${shortID}`;
   }
 
   private sortJobs(jobs: OrchestrationJob[]): OrchestrationJob[] {
-    return [...jobs].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    return [...jobs].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
   }
 
   private isActiveConversation(conversationId?: string | null): boolean {

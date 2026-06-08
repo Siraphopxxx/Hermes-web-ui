@@ -7,15 +7,19 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	fiberSwagger "github.com/swaggo/fiber-swagger"
 
 	"hermes-backend/internal/adapter/handler"
 	"hermes-backend/internal/adapter/repository"
+	"hermes-backend/internal/adapter/storage"
 	"hermes-backend/internal/middleware"
 	"hermes-backend/internal/platform/config"
 	"hermes-backend/internal/platform/database"
+	"hermes-backend/internal/platform/email"
 	"hermes-backend/internal/platform/logger"
 	"hermes-backend/internal/platform/server"
 	"hermes-backend/internal/usecase"
@@ -44,9 +48,18 @@ func main() {
 	agentRepo := repository.NewSQLiteAgentRepository(db)
 	taskRepo := repository.NewSQLiteTaskRepository(db)
 	orchestrationRepo := repository.NewSQLiteOrchestrationRepository(db)
+	artifactRepo := repository.NewSQLiteArtifactRepository(db)
+	scheduledJobRepo := repository.NewSQLiteScheduledJobRepository(db)
+	artifactStorage, err := storage.NewFileArtifactStorage(cfg.ArtifactStorageDir)
+	if err != nil {
+		slog.Error("Failed to initialize artifact storage", "error", err)
+		panic("Artifact storage initialization failed")
+	}
 
 	// 5. Initialize use cases
 	chatUseCase := usecase.NewChatUseCase(hermesRepo, convRepo, agentRepo, taskRepo, orchestrationRepo)
+	artifactUseCase := usecase.NewArtifactUseCase(artifactRepo, artifactStorage, cfg.PublicBaseURL)
+	chatUseCase.SetArtifactUseCase(artifactUseCase)
 	chatUseCase.StartOrchestrationWorkers(cfg.OrchestrationWorkers)
 	if err := chatUseCase.RecoverQueuedOrchestrationJobs(); err != nil {
 		slog.Error("Failed to recover orchestration jobs", "error", err)
@@ -54,12 +67,45 @@ func main() {
 	healthUseCase := usecase.NewHealthUseCase(cfg.HermesAPIURL)
 	convUseCase := usecase.NewConversationUseCase(convRepo)
 	agentUseCase := usecase.NewAgentUseCase(agentRepo)
+	var emailUseCase *usecase.EmailUseCase
+	if cfg.SMTPHost != "" || cfg.SMTPFrom != "" {
+		emailSender, err := email.NewSMTPSender(email.SMTPConfig{
+			Host:        cfg.SMTPHost,
+			Port:        cfg.SMTPPort,
+			Username:    cfg.SMTPUsername,
+			Password:    cfg.SMTPPassword,
+			FromAddress: cfg.SMTPFrom,
+			FromName:    cfg.SMTPFromName,
+			UseTLS:      cfg.SMTPUseTLS,
+			StartTLS:    cfg.SMTPStartTLS,
+			Timeout:     time.Duration(cfg.SMTPTimeoutMS) * time.Millisecond,
+		})
+		if err != nil {
+			slog.Warn("Email delivery disabled", "error", err)
+		} else {
+			emailUseCase = usecase.NewEmailUseCase(emailSender)
+		}
+	}
+	scheduledJobUseCase := usecase.NewScheduledJobUseCase(
+		scheduledJobRepo,
+		chatUseCase,
+		emailUseCase,
+		usecase.ScheduledJobConfig{
+			DefaultTimezone: cfg.SchedulerTimezone,
+			PollInterval:    time.Duration(cfg.SchedulerTickSeconds) * time.Second,
+			DefaultMode:     "auto",
+		},
+	)
+	scheduledJobUseCase.Start(context.Background())
 
 	// 6. Initialize handlers
 	chatHandler := handler.NewChatHandler(chatUseCase)
+	artifactHandler := handler.NewArtifactHandler(artifactUseCase)
 	healthHandler := handler.NewHealthHandler(healthUseCase)
 	convHandler := handler.NewConversationHandler(convUseCase)
 	agentHandler := handler.NewAgentHandler(agentUseCase)
+	emailHandler := handler.NewEmailHandler(emailUseCase)
+	scheduledJobHandler := handler.NewScheduledJobHandler(scheduledJobUseCase)
 
 	// 6. Create Fiber app
 	app := server.New()
@@ -82,6 +128,19 @@ func main() {
 	// Metrics routes
 	api.Get("/metrics", chatHandler.GetMetrics)
 
+	// Email routes
+	api.Post("/email/send", emailHandler.SendEmail)
+	api.Post("/email/test", emailHandler.SendEmail)
+
+	// Scheduled job routes
+	api.Post("/scheduled-jobs", scheduledJobHandler.Create)
+	api.Get("/scheduled-jobs", scheduledJobHandler.List)
+	api.Get("/scheduled-jobs/:id", scheduledJobHandler.Get)
+	api.Patch("/scheduled-jobs/:id", scheduledJobHandler.Update)
+	api.Delete("/scheduled-jobs/:id", scheduledJobHandler.Delete)
+	api.Post("/scheduled-jobs/:id/run", scheduledJobHandler.RunNow)
+	api.Get("/scheduled-jobs/:id/runs", scheduledJobHandler.ListRuns)
+
 	// Chat routes
 	api.Post("/chat", chatHandler.SendMessage)
 	api.Post("/chat/stream", chatHandler.StreamMessage)
@@ -93,9 +152,15 @@ func main() {
 	api.Post("/chat/jobs/:id/pause", chatHandler.PauseJob)
 	api.Post("/chat/jobs/:id/resume", chatHandler.ResumeJob)
 
+	// Artifact routes
+	api.Post("/artifacts", artifactHandler.UploadArtifact)
+	api.Get("/artifacts/:id/download", artifactHandler.DownloadArtifact)
+	api.Get("/artifacts/:id", artifactHandler.GetArtifact)
+
 	// Conversation routes
 	api.Get("/conversations", convHandler.GetConversations)
 	api.Get("/conversations/:id/replay", chatHandler.GetReplay)
+	api.Get("/conversations/:id/artifacts", artifactHandler.GetConversationArtifacts)
 	api.Get("/conversations/:id", convHandler.GetConversation)
 	api.Patch("/conversations/:id", convHandler.UpdateConversationTitle)
 	api.Delete("/conversations/:id", convHandler.DeleteConversation)

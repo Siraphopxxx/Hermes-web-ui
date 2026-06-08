@@ -25,6 +25,7 @@ type ChatUseCase struct {
 	agentRepo         repository.AgentRepository
 	taskRepo          repository.TaskRepository
 	orchestrationRepo repository.OrchestrationRepository
+	artifactUseCase   *ArtifactUseCase
 	jobQueue          chan string
 	workerOnce        sync.Once
 	queuedJobIDs      sync.Map
@@ -32,15 +33,17 @@ type ChatUseCase struct {
 }
 
 type orchestrationJobRequest struct {
-	AgentID  string              `json:"agent_id"`
-	Mode     string              `json:"mode"`
-	Messages []map[string]string `json:"messages"`
+	AgentID        string              `json:"agent_id"`
+	Mode           string              `json:"mode"`
+	Messages       []map[string]string `json:"messages"`
+	TimeoutSeconds int                 `json:"timeout_seconds,omitempty"`
 }
 
 type OrchestrationReplay struct {
 	ConversationID string                    `json:"conversation_id"`
 	Jobs           []entity.OrchestrationJob `json:"jobs"`
 	Tasks          []entity.Task             `json:"tasks"`
+	Artifacts      []entity.Artifact         `json:"artifacts,omitempty"`
 }
 
 type OrchestrationMetrics struct {
@@ -65,7 +68,11 @@ var (
 	errOrchestrationPaused    = errors.New("orchestration job paused")
 )
 
-const orchestrationJobTimeout = 15 * time.Minute
+const (
+	orchestrationJobTimeout    = 15 * time.Minute
+	minOrchestrationJobTimeout = 30 * time.Second
+	maxOrchestrationJobTimeout = 6 * time.Hour
+)
 
 // NewChatUseCase creates a new ChatUseCase.
 func NewChatUseCase(aiService service.AIService, convRepo repository.ConversationRepository, agentRepo repository.AgentRepository, taskRepo repository.TaskRepository, orchestrationRepos ...repository.OrchestrationRepository) *ChatUseCase {
@@ -80,6 +87,10 @@ func NewChatUseCase(aiService service.AIService, convRepo repository.Conversatio
 		uc.orchestrationRepo = orchestrationRepos[0]
 	}
 	return uc
+}
+
+func (uc *ChatUseCase) SetArtifactUseCase(artifactUseCase *ArtifactUseCase) {
+	uc.artifactUseCase = artifactUseCase
 }
 
 // SendMessage sends a chat message and returns the full AI response.
@@ -243,10 +254,14 @@ func (uc *ChatUseCase) RecoverQueuedOrchestrationJobs() error {
 }
 
 func (uc *ChatUseCase) EnqueueOrchestrationJob(conversationID string, agentID string, mode string, messages []map[string]string) (*entity.OrchestrationJob, error) {
+	return uc.EnqueueOrchestrationJobWithTimeout(conversationID, agentID, mode, messages, 0)
+}
+
+func (uc *ChatUseCase) EnqueueOrchestrationJobWithTimeout(conversationID string, agentID string, mode string, messages []map[string]string, timeoutSeconds int) (*entity.OrchestrationJob, error) {
 	if uc.orchestrationRepo == nil {
 		return nil, fmt.Errorf("orchestration job repository is not configured")
 	}
-	requestJSON, err := marshalJobRequest(agentID, mode, messages)
+	requestJSON, err := marshalJobRequest(agentID, mode, messages, timeoutSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -293,11 +308,6 @@ func (uc *ChatUseCase) RetryOrchestrationJob(id string) (*entity.OrchestrationJo
 	}
 	if job.Status == "running" || job.Status == "cancelling" || job.Status == "pausing" {
 		return job, fmt.Errorf("job is currently active")
-	}
-	if uc.taskRepo != nil {
-		if err := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); err != nil {
-			return nil, err
-		}
 	}
 	job.Status = "queued"
 	job.LastError = ""
@@ -555,10 +565,18 @@ func (uc *ChatUseCase) GetOrchestrationReplay(conversationID string) (*Orchestra
 			return nil, err
 		}
 	}
+	artifacts := []entity.Artifact{}
+	if uc.artifactUseCase != nil {
+		artifacts, err = uc.artifactUseCase.GetArtifactsByConversation(conversationID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &OrchestrationReplay{
 		ConversationID: conversationID,
 		Jobs:           jobs,
 		Tasks:          tasks,
+		Artifacts:      artifacts,
 	}, nil
 }
 
@@ -623,20 +641,19 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 		_, updateErr := uc.orchestrationRepo.UpdateJobIfStatus(job, "running")
 		return updateErr
 	}
-	if job.Attempts > 1 && uc.taskRepo != nil {
-		if err := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); err != nil {
-			return err
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), orchestrationJobTimeout)
+	jobTimeout := normalizeOrchestrationJobTimeout(request.TimeoutSeconds)
+	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
 	uc.registerActiveJobCancel(job.ID, cancel)
 	defer func() {
 		cancel()
 		uc.unregisterActiveJobCancel(job.ID)
 	}()
 
-	answer, err := uc.orchestrateMessageWithJob(ctx, job.ConversationID, request.AgentID, normalizeOrchestrationMode(request.Mode), request.Messages, nil, false, job.ID)
+	callTimeout := time.Duration(0)
+	if request.TimeoutSeconds > 0 {
+		callTimeout = jobTimeout
+	}
+	answer, err := uc.orchestrateMessageWithJobTimeout(ctx, job.ConversationID, request.AgentID, normalizeOrchestrationMode(request.Mode), request.Messages, nil, false, job.ID, callTimeout)
 	finishedAt := time.Now()
 	if err != nil {
 		if controlErr := uc.jobControlError(job.ID); controlErr != nil {
@@ -672,14 +689,9 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 			return updateErr
 		}
 		job.LastError = err.Error()
-		if job.Attempts < job.MaxAttempts {
+		if job.Attempts < job.MaxAttempts && shouldAutoRetryOrchestrationJob(err) {
 			job.Status = "queued"
 			job.CompletedAt = nil
-			if uc.taskRepo != nil {
-				if cleanupErr := uc.taskRepo.DeleteTasksByConversationAndRootCallID(job.ConversationID, job.ID); cleanupErr != nil {
-					return cleanupErr
-				}
-			}
 			updated, updateErr := uc.orchestrationRepo.UpdateJobIfStatus(job, "running")
 			if updateErr != nil {
 				return updateErr
@@ -760,14 +772,29 @@ func (uc *ChatUseCase) processOrchestrationJob(id string) error {
 	return nil
 }
 
-func marshalJobRequest(agentID string, mode string, messages []map[string]string) (string, error) {
+func marshalJobRequest(agentID string, mode string, messages []map[string]string, timeoutSeconds int) (string, error) {
 	payload, err := json.Marshal(orchestrationJobRequest{
-		AgentID:  agentID,
-		Mode:     string(normalizeOrchestrationMode(mode)),
-		Messages: messages,
+		AgentID:        agentID,
+		Mode:           string(normalizeOrchestrationMode(mode)),
+		Messages:       messages,
+		TimeoutSeconds: timeoutSeconds,
 	})
 	if err != nil {
 		return "", err
 	}
 	return string(payload), nil
+}
+
+func normalizeOrchestrationJobTimeout(seconds int) time.Duration {
+	if seconds <= 0 {
+		return orchestrationJobTimeout
+	}
+	timeout := time.Duration(seconds) * time.Second
+	if timeout < minOrchestrationJobTimeout {
+		return minOrchestrationJobTimeout
+	}
+	if timeout > maxOrchestrationJobTimeout {
+		return maxOrchestrationJobTimeout
+	}
+	return timeout
 }

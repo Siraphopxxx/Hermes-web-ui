@@ -2,6 +2,11 @@
 backend/.env
 backend/tmp/
 backend/bin/
+backend/.artifacts/
+backend/artifacts/*
+!backend/artifacts/.gitignore
+!backend/artifacts/go.mod
+/artifacts/
 backend/*.db
 backend/*.exe
 backend/*.log

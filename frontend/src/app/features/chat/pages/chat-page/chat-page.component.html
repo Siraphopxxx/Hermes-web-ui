@@ -182,6 +182,15 @@
       <button
         type="button"
         class="new-chat-btn"
+        style="margin-bottom: 8px; text-decoration: none"
+        (click)="openScheduledJobs($event)"
+      >
+        <i class="pi pi-calendar-clock"></i>
+        <span>Scheduled Jobs</span>
+      </button>
+      <button
+        type="button"
+        class="new-chat-btn"
         (click)="newChat()"
       >
         <i class="pi pi-plus"></i>
@@ -445,6 +454,18 @@
         </button>
         <button
           type="button"
+          [class.active]="monitorView === 'artifacts'"
+          (click)="setMonitorView('artifacts')"
+          title="Agent artifacts view"
+        >
+          <i class="pi pi-folder-open"></i>
+          <span>Files</span>
+          @if (store.orchestrationArtifacts().length) {
+            <b>{{ store.orchestrationArtifacts().length }}</b>
+          }
+        </button>
+        <button
+          type="button"
           [class.active]="monitorView === 'jobs'"
           (click)="setMonitorView('jobs')"
           title="Job control view"
@@ -483,6 +504,10 @@
                   <i class="pi pi-sitemap"></i>
                 } @else if (event.kind === 'fallback') {
                   <i class="pi pi-exclamation-triangle"></i>
+                } @else if (event.kind === 'request') {
+                  <i class="pi pi-upload"></i>
+                } @else if (event.kind === 'response') {
+                  <i class="pi pi-download"></i>
                 } @else {
                   <i class="pi pi-circle"></i>
                 }
@@ -511,6 +536,18 @@
               }
 
               @if (event.detail) {
+                <div class="detail-actions">
+                  <span class="detail-size">{{ outputLengthLabel(event.detail, eventFullDetail(event)) }}</span>
+                  <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy detail" (click)="copyMonitorText(eventFullDetail(event))"></button>
+                  <button
+                    pButton
+                    type="button"
+                    icon="pi pi-window-maximize"
+                    class="row-icon"
+                    title="View full detail"
+                    (click)="openMonitorDetail(event.label, eventFullDetail(event), event.from_agent || event.kind)"
+                  ></button>
+                </div>
                 <div class="event-detail">{{ event.detail }}</div>
               }
 
@@ -675,6 +712,73 @@
           </div>
         }
       </div>
+    } @else if (monitorView === 'artifacts') {
+      <div class="workspace-panel artifact-panel">
+        @for (artifact of orchestrationArtifacts(); track artifact.id) {
+          <article class="workspace-entry artifact-entry" [class.error]="artifact.status === 'error'">
+            <div class="workspace-entry-top">
+              <span class="workspace-agent">
+                <i class="pi pi-folder-open"></i>
+                {{ artifact.agent_name || artifact.role || 'Artifact' }}
+              </span>
+              <span class="workspace-status">{{ artifact.status }}</span>
+            </div>
+            <div class="workspace-label">{{ artifact.path || artifact.label }}</div>
+            <div class="workspace-meta">
+              @if (artifact.type) {
+                <span>{{ artifact.type }}</span>
+              }
+              @if (artifact.mime_type) {
+                <span>{{ artifact.mime_type }}</span>
+              }
+              @if (artifact.size_bytes) {
+                <span>{{ artifactSizeLabel(artifact) }}</span>
+              }
+              @if (artifact.round) {
+                <span>round {{ artifact.round }}</span>
+              }
+              @if (artifact.purpose) {
+                <span>{{ artifact.purpose }}</span>
+              }
+            </div>
+            @if (artifact.how_to_run) {
+              <div class="artifact-run">
+                <i class="pi pi-terminal"></i>
+                <span>{{ artifact.how_to_run }}</span>
+              </div>
+            }
+            <div class="artifact-file-summary">
+              <i class="pi pi-file"></i>
+              <div>
+                <strong>{{ artifactFileTitle(artifact) }}</strong>
+                <span>{{ artifactFileSummary(artifact) }}</span>
+              </div>
+            </div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ artifactSizeLabel(artifact) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy artifact" (click)="copyArtifactText(artifact)"></button>
+              @if (canDownloadArtifact(artifact)) {
+                <button pButton type="button" icon="pi pi-download" class="row-icon" title="Download artifact" (click)="downloadArtifact(artifact)"></button>
+              }
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full artifact"
+                (click)="openArtifactDetail(artifact)"
+              ></button>
+            </div>
+            <time>{{ artifact.timestamp | date:'HH:mm:ss' }}</time>
+          </article>
+        } @empty {
+          <div class="monitor-empty">
+            <i class="pi pi-folder-open"></i>
+            <p>No artifacts yet</p>
+            <span>When an agent returns files, code blocks, or generated assets, they will appear here separately from the timeline.</span>
+          </div>
+        }
+      </div>
     } @else if (monitorView === 'jobs') {
       <div class="workspace-panel">
         <article class="workspace-entry">
@@ -755,6 +859,18 @@
               }
             </div>
             <div class="workspace-content">{{ jobPreview(job) }}</div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ outputLengthLabel(jobPreview(job)) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy job output" (click)="copyMonitorText(jobPreview(job))"></button>
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full job output"
+                (click)="openMonitorDetail(job.mode + ' / ' + job.status, jobPreview(job), job.id)"
+              ></button>
+            </div>
 
             <div class="agent-actions">
               @if (canPauseJob(job)) {
@@ -805,6 +921,18 @@
               </div>
             }
             <div class="workspace-content">{{ entry.content }}</div>
+            <div class="detail-actions inline">
+              <span class="detail-size">{{ outputLengthLabel(entry.content) }}</span>
+              <button pButton type="button" icon="pi pi-copy" class="row-icon" title="Copy workspace entry" (click)="copyMonitorText(entry.content)"></button>
+              <button
+                pButton
+                type="button"
+                icon="pi pi-window-maximize"
+                class="row-icon"
+                title="View full workspace entry"
+                (click)="openMonitorDetail(entry.label || entry.key, entry.content, entry.agent_name || entry.role)"
+              ></button>
+            </div>
             <time>{{ entry.timestamp | date:'HH:mm:ss' }}</time>
           </article>
         } @empty {
@@ -818,6 +946,31 @@
     }
     }
   </aside>
+  }
+
+  @if (monitorDetail; as detail) {
+    <div class="agent-dialog-backdrop monitor-detail-backdrop" (click)="closeMonitorDetail()">
+      <section class="agent-dialog monitor-detail-modal" (click)="$event.stopPropagation()">
+        <div class="dialog-header monitor-detail-header">
+          <div>
+            <h2>{{ detail.title }}</h2>
+            @if (detail.subtitle) {
+              <p>{{ detail.subtitle }}</p>
+            }
+            <p>{{ detail.sizeLabel }}</p>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" class="icon-btn" title="Copy content" (click)="copyMonitorText(detail.content)">
+              <i class="pi pi-copy"></i>
+            </button>
+            <button type="button" class="icon-btn" title="Close" (click)="closeMonitorDetail()">
+              <i class="pi pi-times"></i>
+            </button>
+          </div>
+        </div>
+        <pre>{{ detail.content }}</pre>
+      </section>
+    </div>
   }
 
   @if (agentFormOpen) {
@@ -888,6 +1041,7 @@
             <span>Delegation</span>
             <select name="agentDelegationPolicy" [(ngModel)]="agentDraft.delegation_policy">
               <option value="auto">auto</option>
+              <option value="always">always</option>
               <option value="disabled">disabled</option>
             </select>
           </label>
