@@ -89,6 +89,7 @@ export interface OrchestrationArtifact {
   source_path?: string;
   purpose?: string;
   content?: string;
+  content_base64?: string;
   preview?: string;
   how_to_run?: string;
   status: string;
@@ -120,7 +121,16 @@ export interface OrchestrationJob {
   conversation_id: string;
   agent_id: string;
   mode: OrchestrationMode | string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'pausing' | 'cancelled' | 'cancelling' | string;
+  status:
+    | 'queued'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'paused'
+    | 'pausing'
+    | 'cancelled'
+    | 'cancelling'
+    | string;
   attempts: number;
   max_attempts: number;
   request_json?: string;

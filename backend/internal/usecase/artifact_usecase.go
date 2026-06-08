@@ -137,8 +137,11 @@ func (uc *ArtifactUseCase) CreateArtifactFromContent(input ArtifactCreateInput, 
 }
 
 func (uc *ArtifactUseCase) CreateArtifactFromBase64(input ArtifactCreateInput, contentBase64 string) (*entity.Artifact, error) {
-	reader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(contentBase64))
-	return uc.CreateArtifactFromReader(input, reader)
+	data, err := decodeArtifactBase64Lenient(contentBase64)
+	if err != nil {
+		return nil, err
+	}
+	return uc.CreateArtifactFromReader(input, bytes.NewReader(data))
 }
 
 func (uc *ArtifactUseCase) GetArtifact(id string) (*entity.Artifact, error) {
@@ -189,6 +192,27 @@ func (uc *ArtifactUseCase) PublicBaseURL() string {
 		return ""
 	}
 	return uc.publicBaseURL
+}
+
+func decodeArtifactBase64Lenient(value string) ([]byte, error) {
+	clean := strings.TrimSpace(value)
+	if comma := strings.Index(clean, ","); comma >= 0 && strings.Contains(strings.ToLower(clean[:comma]), "base64") {
+		clean = clean[comma+1:]
+	}
+	clean = strings.NewReplacer("\n", "", "\r", "", "\t", "", " ", "").Replace(clean)
+	if clean == "" {
+		return nil, fmt.Errorf("content_base64 is empty")
+	}
+	if data, err := base64.StdEncoding.DecodeString(clean); err == nil {
+		return data, nil
+	}
+	if data, err := base64.RawStdEncoding.DecodeString(clean); err == nil {
+		return data, nil
+	}
+	if data, err := base64.URLEncoding.DecodeString(clean); err == nil {
+		return data, nil
+	}
+	return base64.RawURLEncoding.DecodeString(clean)
 }
 
 func artifactFilename(input ArtifactCreateInput) string {

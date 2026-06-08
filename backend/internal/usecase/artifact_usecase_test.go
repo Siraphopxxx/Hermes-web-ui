@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -95,6 +96,36 @@ func TestCreateArtifactAllowsGenericZipWithMultipleRoots(t *testing.T) {
 	}
 	if artifact.Filename != "archive.zip" {
 		t.Fatalf("filename = %q, want archive.zip", artifact.Filename)
+	}
+}
+
+func TestCreateArtifactFromBase64AcceptsWrappedDataURI(t *testing.T) {
+	uc := newTestArtifactUseCase()
+	body := "# รายงาน\n\nเนื้อหา"
+	encoded := base64.StdEncoding.EncodeToString([]byte(body))
+	wrapped := "data:text/markdown;base64,\n" + encoded[:12] + "\n " + encoded[12:]
+
+	artifact, err := uc.CreateArtifactFromBase64(ArtifactCreateInput{
+		ConversationID: "conv-report",
+		Filename:       "report.md",
+		ArtifactType:   "md",
+		MIMEType:       "text/markdown",
+	}, wrapped)
+	if err != nil {
+		t.Fatalf("CreateArtifactFromBase64 returned error: %v", err)
+	}
+
+	_, reader, err := uc.OpenArtifact(artifact.ID)
+	if err != nil {
+		t.Fatalf("OpenArtifact returned error: %v", err)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll returned error: %v", err)
+	}
+	if string(data) != body {
+		t.Fatalf("stored body = %q, want %q", string(data), body)
 	}
 }
 

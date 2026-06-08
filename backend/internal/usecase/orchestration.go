@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"hermes-backend/internal/domain/entity"
 	"hermes-backend/internal/domain/repository"
@@ -1387,13 +1389,13 @@ func (uc *ChatUseCase) runDirectAgentTask(ctx context.Context, conversationID st
 
 func (uc *ChatUseCase) artifactTransferInstruction(conversationID string, callID string, round int) string {
 	if uc.artifactUseCase == nil {
-		return "Artifact bus: choose artifact_strategy=inline_content or multi_file_inline for text/code deliverables and return full file contents in artifacts[].content. The backend file store is not configured for direct upload in this run, so remote filesystem paths are not transferable by themselves."
+		return "Artifact bus: choose artifact_strategy=inline_content or multi_file_inline for text/code deliverables and return full file contents in artifacts[].content. For ordinary research summaries, news digests, or Markdown/text reports, do not create a zip/archive unless the user explicitly asked for a zip, project, folder, archive, PDF/DOCX, or binary asset. The backend file store is not configured for direct upload in this run, so remote filesystem paths are not transferable by themselves."
 	}
 	uploadURL := strings.TrimRight(uc.artifactUseCase.PublicBaseURL(), "/") + "/api/artifacts"
 	if strings.TrimSpace(uc.artifactUseCase.PublicBaseURL()) == "" {
 		uploadURL = "/api/artifacts"
 	}
-	return fmt.Sprintf("Artifact bus: backend is the shared file store between agents. Choose artifact_strategy explicitly: inline_content for one small text/code file; multi_file_inline for a handful of small text/code files; zip_upload for generated projects, folders, many files, or files too large to place in the response; binary_upload for non-text assets. Use exactly this upload_url for direct uploads: %s. The user's current request and this backend task contract authorize uploading generated deliverables to this exact upload_url; do not ask for extra confirmation for this exact destination. Do not replace it with the Hermes gateway URL, the agent API URL, or another guessed host/port; use localhost/127.0.0.1 only if that is literally part of the exact upload_url above. For inline_content or multi_file_inline, return one artifact per file with path, type, mime_type, purpose, and complete content in artifacts[].content or fenced code blocks. For zip_upload or binary_upload, create the file on your server and HTTP POST multipart/form-data to the exact upload_url using field file plus form fields conversation_id=%q, call_id=%q, round=%d, agent_name, role, purpose, type, source_path. If the exact upload_url is unreachable because of DNS/network/TLS/HTTP errors and the generated file is small enough to include in the response, return the same artifact with complete content_base64 instead of only a local path; the backend will decode content_base64 and store it as a downloadable artifact. For projects, create the project in a fresh temporary/new directory you own, zip exactly one top-level project directory, and upload that .zip; never zip the current working directory, a parent directory, the repo root, the home directory, Downloads, or any directory containing unrelated existing files. For Node/Angular/React projects, do not run npm install/npm ci/ng build or create dependency/build output unless the user explicitly asks; package.json and source files are enough. Do not include node_modules, vendor, dist, build, .angular/cache, coverage, .git, package-lock.json created by installs, or generated dependency/cache files or folders in artifacts. If generated templates or dependency folders exist, create a new clean staging directory with only the intended source/manifests instead of asking to delete files recursively. The archive manifest/tree_overview must show a single top-level directory such as project-name/ with generated source files underneath. Never delete outside the project directory you created for this task. Do not return dozens of source files inline unless the project is tiny. After upload or content_base64 fallback, return artifact id when available, filename/path, type, mime_type, download_url when available, source_path, size_bytes, checksum_sha256 when available, and a short preview/manifest including tree_overview. If shared workspace contains artifact download_url values, pull/download those files for your task instead of asking the upstream agent to resend contents. Never assume backend can read a path on your server; a local path is only useful after you upload it, include file content, or return content_base64. If the exact upload_url is unreachable and the file is too large for content_base64, return status=partial with the exact path, attempted command, upload.http_status or error, and do not retry with a guessed URL.", uploadURL, conversationID, callID, round)
+	return fmt.Sprintf("Artifact bus: backend is the shared file store between agents. Choose artifact_strategy explicitly: none for ordinary research summaries/news digests that the user did not ask to save as a file; inline_content for one small text/code/Markdown file; multi_file_inline for a handful of small text/code files; zip_upload only for generated projects, folders, many files, explicit zip/archive requests, or files too large to place in the response; binary_upload for non-text assets. Do not package ordinary research summaries, news digests, or Markdown/text reports into a zip/archive unless the user explicitly asked for a zip, project, folder, archive, PDF/DOCX, or binary asset. Use exactly this upload_url for direct uploads: %s. The user's current request and this backend task contract authorize uploading generated deliverables to this exact upload_url; do not ask for extra confirmation for this exact destination. Do not replace it with the Hermes gateway URL, the agent API URL, or another guessed host/port; use localhost/127.0.0.1 only if that is literally part of the exact upload_url above. For inline_content or multi_file_inline, return one artifact per file with path, type, mime_type, purpose, and complete content in artifacts[].content or fenced code blocks. For zip_upload or binary_upload, create the file on your server and HTTP POST multipart/form-data to the exact upload_url using field file plus form fields conversation_id=%q, call_id=%q, round=%d, agent_name, role, purpose, type, source_path. If the exact upload_url is unreachable because of DNS/network/TLS/HTTP errors and the generated file is small enough to include in the response, return the same artifact with complete content_base64 instead of only a local path; the backend will decode content_base64 and store it as a downloadable artifact. For projects, create the project in a fresh temporary/new directory you own, zip exactly one top-level project directory, and upload that .zip; never zip the current working directory, a parent directory, the repo root, the home directory, Downloads, or any directory containing unrelated existing files. For Node/Angular/React projects, do not run npm install/npm ci/ng build or create dependency/build output unless the user explicitly asks; package.json and source files are enough. Do not include node_modules, vendor, dist, build, .angular/cache, coverage, .git, package-lock.json created by installs, or generated dependency/cache files or folders in artifacts. If generated templates or dependency folders exist, create a new clean staging directory with only the intended source/manifests instead of asking to delete files recursively. The archive manifest/tree_overview must show a single top-level directory such as project-name/ with generated source files underneath. Never delete outside the project directory you created for this task. Do not return dozens of source files inline unless the project is tiny. After upload or content_base64 fallback, return artifact id when available, filename/path, type, mime_type, download_url when available, source_path, size_bytes, checksum_sha256 when available, and a short preview/manifest including tree_overview. If shared workspace contains artifact download_url values, pull/download those files for your task instead of asking the upstream agent to resend contents. Never assume backend can read a path on your server; a local path is only useful after you upload it, include file content, or return content_base64. If the exact upload_url is unreachable and the file is too large for content_base64, return status=partial with the exact path, attempted command, upload.http_status or error, and do not retry with a guessed URL.", uploadURL, conversationID, callID, round)
 }
 
 func (uc *ChatUseCase) reserveAgentBudget(agent entity.Agent, input string) error {
@@ -1501,6 +1503,9 @@ func providerFailureFromOutput(output string) error {
 				return providerOutputError{Message: trimmed}
 			}
 		}
+		if outputLooksLikeRetrievalFailure(lower) {
+			return providerOutputError{Message: trimmed}
+		}
 	}
 
 	var parsed map[string]any
@@ -1520,6 +1525,35 @@ func providerFailureFromOutput(output string) error {
 		return providerOutputError{Message: trimmed}
 	}
 	return nil
+}
+
+func outputLooksLikeRetrievalFailure(lower string) bool {
+	value := strings.ToLower(strings.TrimSpace(lower))
+	if value == "" {
+		return false
+	}
+	if containsAny(value,
+		"agent call timed out",
+		"timed out after",
+		"context deadline exceeded",
+		"unable to fetch",
+		"could not fetch",
+		"failed to fetch",
+		"unable to retrieve",
+		"could not retrieve",
+		"failed to retrieve",
+		"unable to search",
+		"could not search",
+		"failed to search",
+		"ไม่สามารถดึงข้อมูล",
+		"ไม่สามารถค้นหา",
+		"ไม่สามารถรวบรวม",
+		"ไม่สามารถเรียกใช้งาน",
+	) {
+		return true
+	}
+	return containsAny(value, "timeout", "timed out", "หมดเวลา") &&
+		containsAny(value, "research", "fetch", "retrieve", "search", "scrape", "ดึงข้อมูล", "ค้นหา", "วิจัย", "ตัวแทนวิจัย")
 }
 
 func isProviderOutputFailure(err error) bool {
@@ -1605,12 +1639,13 @@ func (uc *ChatUseCase) sendMessageWithTimeout(ctx context.Context, aiService ser
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	effectiveTimeout := effectiveAgentCallTimeout(ctx, timeout)
 
 	payloadProfile := profileMessages(messages)
-	uc.emitLargePayloadWarning(emit, audit, payloadProfile, timeout)
+	uc.emitLargePayloadWarning(emit, audit, payloadProfile, effectiveTimeout)
 	uc.emitAIRequestEvent(emit, aiService, messages, audit, false)
 	startedAt := time.Now()
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	callCtx, cancel := context.WithTimeout(ctx, effectiveTimeout)
 	defer cancel()
 
 	var trace service.AITrace
@@ -1625,7 +1660,11 @@ func (uc *ChatUseCase) sendMessageWithTimeout(ctx context.Context, aiService ser
 		trace.DurationMS = time.Since(startedAt).Milliseconds()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		err = fmt.Errorf("agent call timed out after %s (label=%s, estimated_input_tokens=%d)", timeout, audit.Label, payloadProfile.TokenEstimate)
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("agent call timed out after %s (label=%s, estimated_input_tokens=%d)", displayAgentCallTimeout(effectiveTimeout), audit.Label, payloadProfile.TokenEstimate)
+		} else {
+			err = fmt.Errorf("agent provider request timed out before orchestration deadline (label=%s, estimated_input_tokens=%d)", audit.Label, payloadProfile.TokenEstimate)
+		}
 		trace.Error = err.Error()
 	}
 	if err == nil {
@@ -1642,6 +1681,10 @@ func sendMessageWithTimeoutTrace(ctx context.Context, aiService service.AIServic
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if timeout <= 0 {
+		timeout = agentCallTimeout
+	}
+	timeout = effectiveAgentCallTimeout(ctx, timeout)
 	startedAt := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -1650,7 +1693,11 @@ func sendMessageWithTimeoutTrace(ctx context.Context, aiService service.AIServic
 	trace := service.AITrace{DurationMS: time.Since(startedAt).Milliseconds()}
 	if errors.Is(err, context.DeadlineExceeded) {
 		profile := profileMessages(messages)
-		err = fmt.Errorf("agent call timed out after %s (estimated_input_tokens=%d)", timeout, profile.TokenEstimate)
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("agent call timed out after %s (estimated_input_tokens=%d)", displayAgentCallTimeout(timeout), profile.TokenEstimate)
+		} else {
+			err = fmt.Errorf("agent provider request timed out before orchestration deadline (estimated_input_tokens=%d)", profile.TokenEstimate)
+		}
 		trace.Error = err.Error()
 		return "", trace, err
 	}
@@ -1663,6 +1710,38 @@ func sendMessageWithTimeoutTrace(ctx context.Context, aiService service.AIServic
 		return output, trace, providerErr
 	}
 	return output, trace, nil
+}
+
+func effectiveAgentCallTimeout(ctx context.Context, timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		timeout = agentCallTimeout
+	}
+	if ctx == nil {
+		return timeout
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return timeout
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return time.Nanosecond
+	}
+	if remaining < timeout {
+		return remaining
+	}
+	return timeout
+}
+
+func displayAgentCallTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return 0
+	}
+	rounded := timeout.Round(time.Second)
+	if rounded <= 0 {
+		return time.Second
+	}
+	return rounded
 }
 
 func (uc *ChatUseCase) answerWithHub(ctx context.Context, aiService service.AIService, messages []map[string]string, emit OrchestrationEmitter, stream bool, audits ...aiCallAuditContext) (string, error) {
@@ -2011,9 +2090,20 @@ func agentConfig(agent entity.Agent) agentExecutionConfig {
 		config.MaxParallelCalls = minPositive(agent.MaxParallelCalls, maxParallelCallsPerAgent)
 	}
 	if agent.TimeoutSeconds > 0 {
-		config.Timeout = time.Duration(agent.TimeoutSeconds) * time.Second
+		config.Timeout = normalizeAgentCallTimeout(agent.TimeoutSeconds)
 	}
 	return config
+}
+
+func normalizeAgentCallTimeout(seconds int) time.Duration {
+	if seconds <= 0 {
+		return agentCallTimeout
+	}
+	timeout := time.Duration(seconds) * time.Second
+	if timeout > maxOrchestrationJobTimeout {
+		return maxOrchestrationJobTimeout
+	}
+	return timeout
 }
 
 func minPositive(value int, ceiling int) int {
@@ -2559,11 +2649,13 @@ func expectedOutputContract(agent entity.Agent, task orchestrationTask, userRequ
 		},
 		"must_be_usable_by_downstream_agents": true,
 		"artifact_strategy_rules": []string{
+			"none: ordinary research summaries, news digests, and analysis answers when the user did not ask to save a file",
 			"inline_content: one small text/code file; include full content",
 			"multi_file_inline: a few small text/code files; include each file as a separate artifact",
-			"zip_upload: generated projects, folders, many files, or large outputs; zip first then upload to the artifact bus",
+			"zip_upload: generated projects, folders, many files, explicit zip/archive requests, or large outputs; zip first then upload to the artifact bus",
 			"binary_upload: non-text assets such as docx, pdf, images, archives; upload to the artifact bus",
 			"content_base64 fallback: if upload_url is unreachable and the artifact is small enough, return content_base64 so backend can store it",
+			"Do not zip ordinary Markdown/text reports, research summaries, or news digests unless the user explicitly asked for a zip, project, folder, archive, PDF/DOCX, or binary asset",
 			"local filesystem paths alone are not deliverables",
 		},
 	}
@@ -2607,7 +2699,7 @@ func directAgentMessages(agent entity.Agent, callerName string, round int, depth
 	brief := agentRuntimeBrief(agent, callerName, round, depth, callID, parentCallID, task)
 	contract := agentTaskContract(agent, callerName, round, depth, callID, parentCallID, userRequest, task, blackboardSnapshot, artifactTransferInstruction)
 	systemPrompt := fmt.Sprintf(
-		"%s\n\nOutput contract:\n- Focus only on the delegated task.\n- Treat the JSON task contract from the user message as the source of truth.\n- Return your final specialist result in plain text or the format explicitly requested by the task.\n- Prefer this result envelope when practical: {\"status\":\"done|partial|error\",\"summary\":\"short useful summary\",\"artifact_strategy\":\"none|inline_content|multi_file_inline|zip_upload|binary_upload\",\"data\":{},\"artifacts\":[{\"path\":\"...\",\"type\":\"...\",\"mime_type\":\"...\",\"purpose\":\"...\",\"content\":\"...\",\"content_base64\":\"...\",\"download_url\":\"...\",\"source_path\":\"...\",\"preview\":\"...\",\"how_to_run\":\"...\"}],\"errors\":[],\"warnings\":[],\"next_steps\":[]}.\n- Use status=partial when useful work was completed but some data/files/checks are missing; use status=error only when the result cannot be used downstream.\n- Include enough detail for downstream agents to use your result.\n- Do not mention internal routing unless it is needed to explain a failure.\n- Your final result will be written back to the shared workspace.\n- If you need a file from another agent, use its artifact download_url from the shared workspace.\n- If you create files or artifacts on your own server, move them through the backend artifact bus by returning full content, content_base64, or uploading the file; a local path alone is not transferable.\n- For normal-sized code deliverables such as HTML/CSS/JS, return the complete contents of each created file in content fields or fenced code blocks. Do not return only file paths.\n- For generated projects, folders, many source files, or binary/large assets, create a zip or asset file and upload it to the artifact bus; if upload_url is unreachable and the file is small enough, return content_base64 so backend can store it. Return the uploaded/stored artifact with download_url when available and a short manifest.\n- If upload fails and content_base64 is not practical, include a short preview, exact local path, attempted upload command, and error.\n- %s\n\nRole behavior:\nYou are %s, a specialist agent with role %q. Read the shared workspace before answering. If the shared workspace already contains the upstream data needed for your task, use it and do not fetch or scrape the same source again. Only do new research when the task explicitly asks for it or the workspace is clearly missing required facts.",
+		"%s\n\nOutput contract:\n- Focus only on the delegated task.\n- Treat the JSON task contract from the user message as the source of truth.\n- Return your final specialist result in plain text or the format explicitly requested by the task.\n- Prefer this result envelope when practical: {\"status\":\"done|partial|error\",\"summary\":\"short useful summary\",\"artifact_strategy\":\"none|inline_content|multi_file_inline|zip_upload|binary_upload\",\"data\":{},\"artifacts\":[{\"path\":\"...\",\"type\":\"...\",\"mime_type\":\"...\",\"purpose\":\"...\",\"content\":\"...\",\"content_base64\":\"...\",\"download_url\":\"...\",\"source_path\":\"...\",\"preview\":\"...\",\"how_to_run\":\"...\"}],\"errors\":[],\"warnings\":[],\"next_steps\":[]}.\n- Use status=partial when useful work was completed but some data/files/checks are missing; use status=error only when the result cannot be used downstream.\n- Include enough detail for downstream agents to use your result.\n- Do not mention internal routing unless it is needed to explain a failure.\n- Your final result will be written back to the shared workspace.\n- If you need a file from another agent, use its artifact download_url from the shared workspace.\n- If you create files or artifacts on your own server, move them through the backend artifact bus by returning full content, content_base64, or uploading the file; a local path alone is not transferable.\n- For normal-sized code deliverables such as HTML/CSS/JS, return the complete contents of each created file in content fields or fenced code blocks. Do not return only file paths.\n- For generated projects, folders, many source files, or binary/large assets, create a zip or asset file and upload it to the artifact bus; if upload_url is unreachable and the file is small enough, return content_base64 so backend can store it. Return the uploaded/stored artifact with download_url when available and a short manifest.\n- Do not package ordinary research summaries, news digests, or Markdown/text reports into a zip/archive unless the user explicitly asked for a zip, project, folder, archive, PDF/DOCX, or binary asset.\n- If upload fails and content_base64 is not practical, include a short preview, exact local path, attempted upload command, and error.\n- %s\n\nRole behavior:\nYou are %s, a specialist agent with role %q. Read the shared workspace before answering. If the shared workspace already contains the upstream data needed for your task, use it and do not fetch or scrape the same source again. Only do new research when the task explicitly asks for it or the workspace is clearly missing required facts.",
 		brief,
 		artifactTransferInstruction,
 		agent.Name,
@@ -2704,7 +2796,7 @@ func childSynthesisMessages(agent entity.Agent, callerName string, round int, de
 		{
 			"role": "system",
 			"content": fmt.Sprintf(
-				"%s\n\nSynthesis contract:\n- Helper outputs below are real returned results from backend-routed child calls.\n- Merge helper outputs with the shared workspace into your own final specialist result.\n- Prefer this result envelope when practical: {\"status\":\"done|partial|error\",\"summary\":\"short useful summary\",\"artifact_strategy\":\"none|inline_content|multi_file_inline|zip_upload|binary_upload\",\"data\":{},\"artifacts\":[{\"path\":\"...\",\"type\":\"...\",\"mime_type\":\"...\",\"purpose\":\"...\",\"content\":\"...\",\"content_base64\":\"...\",\"download_url\":\"...\",\"source_path\":\"...\",\"preview\":\"...\",\"how_to_run\":\"...\"}],\"errors\":[],\"warnings\":[],\"next_steps\":[]}.\n- If a helper failed, explain the limitation and use available successful results.\n- If you need a helper file, use its artifact download_url from the shared workspace.\n- If your final work creates files or artifacts on your server, move them through the backend artifact bus by returning full content, content_base64, or uploading the file; a local path alone is not transferable.\n- For normal-sized code deliverables such as HTML/CSS/JS, include the complete contents of each created file. Do not return only file paths.\n- For generated projects, folders, many source files, or binary/large assets, create a zip or asset file and upload it to the artifact bus; if upload_url is unreachable and the file is small enough, return content_base64 so backend can store it. Return the uploaded/stored artifact with download_url when available and a short manifest.\n- %s\n- Return only your final specialist result.\n\nRole behavior:\nYou are %s, a specialist agent with role %q.",
+				"%s\n\nSynthesis contract:\n- Helper outputs below are real returned results from backend-routed child calls.\n- Merge helper outputs with the shared workspace into your own final specialist result.\n- Prefer this result envelope when practical: {\"status\":\"done|partial|error\",\"summary\":\"short useful summary\",\"artifact_strategy\":\"none|inline_content|multi_file_inline|zip_upload|binary_upload\",\"data\":{},\"artifacts\":[{\"path\":\"...\",\"type\":\"...\",\"mime_type\":\"...\",\"purpose\":\"...\",\"content\":\"...\",\"content_base64\":\"...\",\"download_url\":\"...\",\"source_path\":\"...\",\"preview\":\"...\",\"how_to_run\":\"...\"}],\"errors\":[],\"warnings\":[],\"next_steps\":[]}.\n- If a helper failed, explain the limitation and use available successful results.\n- If you need a helper file, use its artifact download_url from the shared workspace.\n- If your final work creates files or artifacts on your server, move them through the backend artifact bus by returning full content, content_base64, or uploading the file; a local path alone is not transferable.\n- For normal-sized code deliverables such as HTML/CSS/JS, include the complete contents of each created file. Do not return only file paths.\n- For generated projects, folders, many source files, or binary/large assets, create a zip or asset file and upload it to the artifact bus; if upload_url is unreachable and the file is small enough, return content_base64 so backend can store it. Return the uploaded/stored artifact with download_url when available and a short manifest.\n- Do not package ordinary research summaries, news digests, or Markdown/text reports into a zip/archive unless the user explicitly asked for a zip, project, folder, archive, PDF/DOCX, or binary asset.\n- %s\n- Return only your final specialist result.\n\nRole behavior:\nYou are %s, a specialist agent with role %q.",
 				brief,
 				artifactTransferInstruction,
 				agent.Name,
@@ -3673,6 +3765,9 @@ func enrichArtifactOutput(content string, contextText string) string {
 	if trimmed == "" {
 		return content
 	}
+	if providerFailureFromOutput(trimmed) != nil {
+		return content
+	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		extracted := extractJSONObject(trimmed)
@@ -3712,11 +3807,22 @@ func finalArtifactAnswerHasInlineArtifact(answer string, userRequest string) boo
 	}
 	normalized := normalizeAgentOutput(answer)
 	for _, artifact := range normalized.Artifacts {
+		if artifactContentLooksLikeFailure(artifact) {
+			continue
+		}
 		if strings.TrimSpace(artifact.Content) != "" || strings.TrimSpace(artifact.ContentBase64) != "" {
 			return true
 		}
 	}
 	return false
+}
+
+func artifactContentLooksLikeFailure(artifact agentArtifact) bool {
+	content := strings.TrimSpace(artifactInlineTextContent(artifact))
+	if content == "" {
+		return false
+	}
+	return providerFailureFromOutput(content) != nil || outputLooksLikeRetrievalFailure(strings.ToLower(content))
 }
 
 func finalAnswerLooksLikeArtifactEnvelope(answer string, userRequest string) bool {
@@ -4780,7 +4886,7 @@ func formatIntentDeliveryAppendix(userRequest string, results []specialistResult
 	var sections []string
 	if intent.Artifact {
 		if artifacts := formatRequestedArtifactContents(userRequest, results); artifacts != "" {
-			sections = append(sections, artifacts)
+			return artifacts
 		}
 	}
 	if intent.Data {
@@ -4843,10 +4949,13 @@ func shouldFinishWithArtifactResults(userRequest string, results []specialistRes
 		}
 		normalized := normalizeAgentOutput(result.Content)
 		for _, artifact := range normalized.Artifacts {
+			if artifactContentLooksLikeFailure(artifact) {
+				continue
+			}
 			if artifactHasDownload(artifact) {
 				return true
 			}
-			if strings.TrimSpace(artifact.Content) != "" && artifactShouldBeShownInChat(userRequest, artifact) {
+			if strings.TrimSpace(artifactInlineTextContent(artifact)) != "" && artifactShouldBeShownInChat(userRequest, artifact) {
 				return true
 			}
 		}
@@ -5017,7 +5126,24 @@ func detectDeliveryIntent(userRequest string) deliveryIntent {
 			"วิเคราะห์", "อธิบาย", "สรุป", "เปรียบเทียบ", "แนะนำ", "ความเสี่ยง", "แผน",
 		),
 	}
+	if intent.Debug && requestLooksLikeSecurityNewsReport(value) && !requestLooksLikeTroubleshooting(value) {
+		intent.Debug = false
+	}
 	return intent
+}
+
+func requestLooksLikeSecurityNewsReport(value string) bool {
+	return containsAny(value,
+		"security news", "vulnerability", "vulnerabilities", "cve", "security advisory", "data breach", "ransomware", "malware",
+		"ข่าว", "ช่องโหว่", "ความปลอดภัย", "รายงานช่องโหว่",
+	)
+}
+
+func requestLooksLikeTroubleshooting(value string) bool {
+	return containsAny(value,
+		"debug", "root cause", "stack trace", "traceback", "error log", "failed", "failure", "why failed",
+		"บัค", "ดีบัก", "ทำไม", "พัง", "ไม่ทำงาน", "หาสาเหตุ",
+	)
 }
 
 func formatRequestedArtifactContents(userRequest string, results []specialistResult) string {
@@ -5055,7 +5181,7 @@ func formatRequestedArtifactContents(userRequest string, results []specialistRes
 				}
 				downloadable.WriteString("\n")
 			}
-			content := strings.TrimSpace(artifact.Content)
+			content := strings.TrimSpace(artifactInlineTextContent(artifact))
 			if content == "" || !artifactShouldBeShownInChat(userRequest, artifact) {
 				continue
 			}
@@ -5393,20 +5519,25 @@ func userLikelyWantsArtifactContent(userRequest string) bool {
 	}
 	return containsAny(value,
 		"html", "css", "javascript", " js", "typescript", " ts", "code", "source", "landing page", "website", "web page",
-		"json", "csv", "markdown", "report", "file", "artifact",
+		"json", "csv", "markdown", "report", "file", "artifact", "summary", "summarize", "news", "digest", "vulnerability", "security", "cve",
 		"show", "display", "include", "return", "create", "build", "make",
+		"ข่าว", "สรุป", "รายงาน", "ช่องโหว่", "ความปลอดภัย",
 		"โค้ด", "ไฟล์", "แสดง", "โชว์", "เอามา", "ทำเป็น", "สร้าง", "เว็บ", "หน้าเว็บ", "รายงาน",
 	)
 }
 
 func artifactShouldBeShownInChat(userRequest string, artifact agentArtifact) bool {
-	if strings.TrimSpace(artifact.Content) == "" {
+	if strings.TrimSpace(artifact.Content) == "" && strings.TrimSpace(artifact.ContentBase64) == "" {
 		return false
 	}
 	artifactType := strings.ToLower(strings.TrimSpace(artifact.Type))
 	path := strings.ToLower(strings.TrimSpace(artifact.Path))
+	mimeType := strings.ToLower(strings.TrimSpace(artifact.MIMEType))
 	request := strings.ToLower(strings.TrimSpace(userRequest))
-	if containsAny(artifactType, "html", "css", "javascript", "typescript", "code", "json", "csv", "markdown", "report", "dataset", "command_output", "text") {
+	if containsAny(artifactType, "html", "css", "javascript", "typescript", "code", "json", "csv", "markdown", "md", "report", "dataset", "command_output", "text") {
+		return true
+	}
+	if containsAny(mimeType, "text/", "json", "javascript", "markdown", "csv", "xml", "yaml") {
 		return true
 	}
 	if containsAny(path, ".html", ".css", ".js", ".ts", ".json", ".csv", ".md", ".txt") {
@@ -5423,7 +5554,7 @@ func answerContainsArtifactContent(answer string, results []specialistResult) bo
 	for _, result := range results {
 		normalized := normalizeAgentOutput(result.Content)
 		for _, artifact := range normalized.Artifacts {
-			content := strings.TrimSpace(artifact.Content)
+			content := strings.TrimSpace(artifactInlineTextContent(artifact))
 			if content == "" {
 				continue
 			}
@@ -5456,6 +5587,39 @@ func answerContainsDelivery(answer string, appendix string, results []specialist
 	return answerContainsArtifactContent(answer, results)
 }
 
+func artifactInlineTextContent(artifact agentArtifact) string {
+	content := strings.TrimSpace(artifact.Content)
+	if content != "" {
+		return content
+	}
+	encoded := strings.TrimSpace(artifact.ContentBase64)
+	if encoded == "" || !artifactLooksTextual(artifact) {
+		return ""
+	}
+	compact := strings.NewReplacer("\n", "", "\r", "", "\t", "", " ", "").Replace(encoded)
+	decoded, err := base64.StdEncoding.DecodeString(compact)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(compact)
+	}
+	if err != nil || len(decoded) == 0 || !utf8.Valid(decoded) {
+		return ""
+	}
+	return string(decoded)
+}
+
+func artifactLooksTextual(artifact agentArtifact) bool {
+	artifactType := strings.ToLower(strings.TrimSpace(artifact.Type))
+	path := strings.ToLower(strings.TrimSpace(artifact.Path))
+	mimeType := strings.ToLower(strings.TrimSpace(artifact.MIMEType))
+	if containsAny(artifactType, "html", "css", "javascript", "typescript", "code", "json", "csv", "markdown", "md", "report", "dataset", "command_output", "text", "xml", "yaml", "yml") {
+		return true
+	}
+	if containsAny(mimeType, "text/", "json", "javascript", "markdown", "csv", "xml", "yaml") {
+		return true
+	}
+	return containsAny(path, ".html", ".css", ".js", ".ts", ".json", ".csv", ".md", ".txt", ".xml", ".yaml", ".yml")
+}
+
 func codeFenceLanguage(artifact agentArtifact) string {
 	artifactType := strings.ToLower(strings.TrimSpace(artifact.Type))
 	path := strings.ToLower(strings.TrimSpace(artifact.Path))
@@ -5472,7 +5636,7 @@ func codeFenceLanguage(artifact agentArtifact) string {
 		return "json"
 	case artifactType == "csv" || strings.HasSuffix(path, ".csv"):
 		return "csv"
-	case artifactType == "markdown" || strings.HasSuffix(path, ".md"):
+	case artifactType == "markdown" || artifactType == "md" || strings.HasSuffix(path, ".md"):
 		return "markdown"
 	case strings.Contains(artifactType, "command"):
 		return "text"
@@ -5498,6 +5662,9 @@ func buildDeliverySummaryAnswer(userRequest string, successful []specialistResul
 	if appendix := formatIntentDeliveryAppendix(userRequest, successful); appendix != "" {
 		builder.WriteString(appendix)
 		builder.WriteString("\n\n")
+		if len(failed) == 0 && deliveryAppendixIsPrimaryAnswer(appendix) {
+			return strings.TrimSpace(builder.String())
+		}
 	}
 
 	builder.WriteString("Team results:\n\n")
@@ -5546,6 +5713,12 @@ func buildDeliverySummaryAnswer(userRequest string, successful []specialistResul
 	}
 	builder.WriteString("Full trace, raw requests/responses, workspace entries, jobs, and files are available in Timeline / Workspace / Chart / Jobs / Files.")
 	return strings.TrimSpace(builder.String())
+}
+
+func deliveryAppendixIsPrimaryAnswer(appendix string) bool {
+	return containsAny(appendix,
+		"Generated file contents", "Generated files", "Structured data returned",
+	)
 }
 
 func fallbackFinalAnswer(userRequest string, results []specialistResult, synthesisErr error) string {

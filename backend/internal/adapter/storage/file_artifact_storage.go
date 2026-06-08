@@ -17,7 +17,7 @@ type FileArtifactStorage struct {
 
 func NewFileArtifactStorage(root string) (*FileArtifactStorage, error) {
 	if strings.TrimSpace(root) == "" {
-		root = "artifacts"
+		root = ".artifacts"
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {

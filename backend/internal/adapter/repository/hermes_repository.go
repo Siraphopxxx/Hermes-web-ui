@@ -14,6 +14,8 @@ import (
 	"hermes-backend/internal/domain/service"
 )
 
+const defaultHermesRequestTimeout = 15 * time.Minute
+
 // HermesRepository implements the AIService interface by communicating with the Hermes Agent API.
 type HermesRepository struct {
 	baseURL    string
@@ -25,12 +27,10 @@ type HermesRepository struct {
 // NewHermesRepository creates a new HermesRepository.
 func NewHermesRepository(baseURL, apiKey, model string) *HermesRepository {
 	return &HermesRepository{
-		baseURL: baseURL,
-		apiKey:  apiKey,
-		model:   model,
-		httpClient: &http.Client{
-			Timeout: 15 * time.Minute,
-		},
+		baseURL:    baseURL,
+		apiKey:     apiKey,
+		model:      model,
+		httpClient: &http.Client{},
 	}
 }
 
@@ -128,6 +128,8 @@ func (r *HermesRepository) SendMessageContextTrace(ctx context.Context, messages
 	trace := service.AITrace{
 		Request: r.DebugRequest(messages, false),
 	}
+	requestCtx, cancel := hermesRequestContext(ctx)
+	defer cancel()
 
 	body, err := json.Marshal(reqBody)
 	if err != nil {
@@ -135,7 +137,7 @@ func (r *HermesRepository) SendMessageContextTrace(ctx context.Context, messages
 		return "", trace, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", r.responsesEndpoint(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(requestCtx, "POST", r.responsesEndpoint(), bytes.NewReader(body))
 	if err != nil {
 		trace.Error = err.Error()
 		return "", trace, fmt.Errorf("failed to create request: %w", err)
@@ -150,9 +152,9 @@ func (r *HermesRepository) SendMessageContextTrace(ctx context.Context, messages
 	resp, err := r.httpClient.Do(req)
 	trace.DurationMS = time.Since(startedAt).Milliseconds()
 	if err != nil {
-		if ctx.Err() != nil {
-			trace.Error = ctx.Err().Error()
-			return "", trace, ctx.Err()
+		if requestCtx.Err() != nil {
+			trace.Error = requestCtx.Err().Error()
+			return "", trace, requestCtx.Err()
 		}
 		if timeoutError, ok := err.(interface{ Timeout() bool }); ok && timeoutError.Timeout() {
 			trace.Error = context.DeadlineExceeded.Error()
@@ -218,6 +220,16 @@ func (r *HermesRepository) SendMessageContextTrace(ctx context.Context, messages
 	err = fmt.Errorf("no text content in response")
 	trace.Error = err.Error()
 	return "", trace, err
+}
+
+func hermesRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultHermesRequestTimeout)
 }
 
 // StreamMessage sends a streaming chat request to Hermes and returns the raw SSE body reader.

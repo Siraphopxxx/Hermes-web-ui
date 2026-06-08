@@ -9,10 +9,21 @@ import { ChatService } from '../../services/chat.service';
 import { AgentService } from '../../services/agent.service';
 import { ChatStore } from '../../state/chat.store';
 import { ThemeService } from '../../../../core/services/theme.service';
-import { HERMES_ADMIN_TOKEN_KEY, hermesFetchHeaders } from '../../../../core/interceptors/hermes-auth.interceptor';
+import {
+  HERMES_ADMIN_TOKEN_KEY,
+  hermesFetchHeaders,
+} from '../../../../core/interceptors/hermes-auth.interceptor';
 import { MessageBubbleComponent } from '../../../../shared/components/message-bubble/message-bubble.component';
 import { Agent, CreateAgentRequest } from '../../../../shared/models/agent.model';
-import { AgentUsage, BlackboardEntry, Conversation, OrchestrationArtifact, OrchestrationEvent, OrchestrationJob, OrchestrationMode } from '../../../../shared/models/chat-message.model';
+import {
+  AgentUsage,
+  BlackboardEntry,
+  Conversation,
+  OrchestrationArtifact,
+  OrchestrationEvent,
+  OrchestrationJob,
+  OrchestrationMode,
+} from '../../../../shared/models/chat-message.model';
 import { normalizeArtifactDownloadUrl } from '../../../../shared/utils/artifact-url.util';
 
 type MonitorView = 'timeline' | 'chart' | 'workspace' | 'artifacts' | 'jobs';
@@ -80,13 +91,7 @@ interface MonitorDetailModal {
 @Component({
   selector: 'app-chat-page',
   standalone: true,
-  imports: [
-    CommonModule,
-    FormsModule,
-    ButtonModule,
-    TextareaModule,
-    MessageBubbleComponent,
-  ],
+  imports: [CommonModule, FormsModule, ButtonModule, TextareaModule, MessageBubbleComponent],
   templateUrl: './chat-page.component.html',
   styleUrl: './chat-page.component.scss',
 })
@@ -171,7 +176,7 @@ export class ChatPageComponent {
     private chatService: ChatService,
     private agentService: AgentService,
     private route: ActivatedRoute,
-    private router: Router
+    private router: Router,
   ) {
     // ⭐ Auto-scroll ทุกครั้งที่ messages เปลี่ยน (ระหว่าง streaming)
     effect(() => {
@@ -201,7 +206,12 @@ export class ChatPageComponent {
 
     effect(() => {
       const eventCount = this.store.orchestrationEvents().length;
-      if (eventCount > 0 && this.monitorView === 'timeline' && !this.monitorCollapsed && this.timelinePinnedToLatest) {
+      if (
+        eventCount > 0 &&
+        this.monitorView === 'timeline' &&
+        !this.monitorCollapsed &&
+        this.timelinePinnedToLatest
+      ) {
         this.scrollTimelineToLatest();
       }
     });
@@ -215,8 +225,9 @@ export class ChatPageComponent {
     this.restoreAdminToken();
     this.loadAgents();
     this.refreshMetrics();
-    const conversationId = this.route.snapshot.queryParamMap.get('conversation_id')
-      || this.route.snapshot.queryParamMap.get('conversation');
+    const conversationId =
+      this.route.snapshot.queryParamMap.get('conversation_id') ||
+      this.route.snapshot.queryParamMap.get('conversation');
     if (conversationId) {
       this.chatPinnedToLatest = true;
       setTimeout(() => this.chatService.loadConversationMessages(conversationId));
@@ -235,7 +246,7 @@ export class ChatPageComponent {
       next: (agents) => {
         this.store.setAgents(this.applyAgentOrder(agents));
       },
-      error: (err) => console.error('Failed to load agents', err)
+      error: (err) => console.error('Failed to load agents', err),
     });
   }
 
@@ -270,7 +281,8 @@ export class ChatPageComponent {
       max_child_calls: agent.max_child_calls || this.defaultAgentLimits.max_child_calls,
       max_parallel_calls: agent.max_parallel_calls || this.defaultAgentLimits.max_parallel_calls,
       timeout_seconds: agent.timeout_seconds || this.defaultAgentLimits.timeout_seconds,
-      max_calls_per_minute: agent.max_calls_per_minute || this.defaultAgentLimits.max_calls_per_minute,
+      max_calls_per_minute:
+        agent.max_calls_per_minute || this.defaultAgentLimits.max_calls_per_minute,
       max_calls_per_day: agent.max_calls_per_day || this.defaultAgentLimits.max_calls_per_day,
       max_tokens_per_day: agent.max_tokens_per_day || this.defaultAgentLimits.max_tokens_per_day,
       is_hub: agent.is_hub,
@@ -303,12 +315,30 @@ export class ChatPageComponent {
       allowed_agent_ids: this.serializeAllowedCallees(),
       delegation_policy: this.agentDraft.delegation_policy || 'auto',
       max_depth: this.limitNumber(this.agentDraft.max_depth, this.defaultAgentLimits.max_depth),
-      max_child_calls: this.limitNumber(this.agentDraft.max_child_calls, this.defaultAgentLimits.max_child_calls),
-      max_parallel_calls: this.limitNumber(this.agentDraft.max_parallel_calls, this.defaultAgentLimits.max_parallel_calls),
-      timeout_seconds: this.limitNumber(this.agentDraft.timeout_seconds, this.defaultAgentLimits.timeout_seconds),
-      max_calls_per_minute: this.limitNumber(this.agentDraft.max_calls_per_minute, this.defaultAgentLimits.max_calls_per_minute),
-      max_calls_per_day: this.limitNumber(this.agentDraft.max_calls_per_day, this.defaultAgentLimits.max_calls_per_day),
-      max_tokens_per_day: this.limitNumber(this.agentDraft.max_tokens_per_day, this.defaultAgentLimits.max_tokens_per_day),
+      max_child_calls: this.limitNumber(
+        this.agentDraft.max_child_calls,
+        this.defaultAgentLimits.max_child_calls,
+      ),
+      max_parallel_calls: this.limitNumber(
+        this.agentDraft.max_parallel_calls,
+        this.defaultAgentLimits.max_parallel_calls,
+      ),
+      timeout_seconds: this.limitNumber(
+        this.agentDraft.timeout_seconds,
+        this.defaultAgentLimits.timeout_seconds,
+      ),
+      max_calls_per_minute: this.limitNumber(
+        this.agentDraft.max_calls_per_minute,
+        this.defaultAgentLimits.max_calls_per_minute,
+      ),
+      max_calls_per_day: this.limitNumber(
+        this.agentDraft.max_calls_per_day,
+        this.defaultAgentLimits.max_calls_per_day,
+      ),
+      max_tokens_per_day: this.limitNumber(
+        this.agentDraft.max_tokens_per_day,
+        this.defaultAgentLimits.max_tokens_per_day,
+      ),
       is_hub: !!this.agentDraft.is_hub,
     };
 
@@ -345,7 +375,8 @@ export class ChatPageComponent {
   }
 
   selectedCalleeCount(): number {
-    return this.allowedCalleeOptions().filter((agent) => this.allowedCalleeIds.has(agent.id)).length;
+    return this.allowedCalleeOptions().filter((agent) => this.allowedCalleeIds.has(agent.id))
+      .length;
   }
 
   allowedCalleeSummary(): string {
@@ -399,7 +430,11 @@ export class ChatPageComponent {
 
   deleteAgent(event: Event, agent: Agent): void {
     event.stopPropagation();
-    if (!confirm(`Delete agent "${agent.name}"? Chat history will stay in the database but this agent will disappear from the selector.`)) {
+    if (
+      !confirm(
+        `Delete agent "${agent.name}"? Chat history will stay in the database but this agent will disappear from the selector.`,
+      )
+    ) {
       return;
     }
 
@@ -815,7 +850,9 @@ export class ChatPageComponent {
     }
 
     const monitorWidth = this.store.orchestrationEnabled()
-      ? (this.monitorCollapsed ? 54 : this.monitorWidth)
+      ? this.monitorCollapsed
+        ? 54
+        : this.monitorWidth
       : 0;
     const available = window.innerWidth - monitorWidth - this.chatMinWidth;
     return Math.max(this.sidebarMinWidth, Math.min(540, available));
@@ -950,7 +987,9 @@ export class ChatPageComponent {
 
     try {
       const parsed = JSON.parse(localStorage.getItem(this.agentOrderStorageKey) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : [];
     } catch {
       return [];
     }
@@ -961,7 +1000,10 @@ export class ChatPageComponent {
       return;
     }
 
-    localStorage.setItem(this.agentOrderStorageKey, JSON.stringify(this.store.agents().map((agent) => agent.id)));
+    localStorage.setItem(
+      this.agentOrderStorageKey,
+      JSON.stringify(this.store.agents().map((agent) => agent.id)),
+    );
   }
 
   onKeyDown(event: KeyboardEvent): void {
@@ -1073,7 +1115,11 @@ export class ChatPageComponent {
 
   async openArtifactDetail(artifact: OrchestrationArtifact): Promise<void> {
     const content = await this.resolveArtifactText(artifact);
-    this.openMonitorDetail(artifact.path || artifact.label, content, this.artifactSubtitle(artifact));
+    this.openMonitorDetail(
+      artifact.path || artifact.label,
+      content,
+      this.artifactSubtitle(artifact),
+    );
   }
 
   closeMonitorDetail(): void {
@@ -1100,7 +1146,7 @@ export class ChatPageComponent {
   }
 
   canDownloadArtifact(artifact: OrchestrationArtifact): boolean {
-    return !!this.artifactDownloadUrl(artifact) || !!(artifact.content || '').trim();
+    return !!this.artifactDownloadUrl(artifact) || !!this.inlineArtifactBlob(artifact);
   }
 
   async downloadArtifact(artifact: OrchestrationArtifact): Promise<void> {
@@ -1116,10 +1162,9 @@ export class ChatPageComponent {
         return;
       } catch (error) {
         console.error('Failed to download artifact from backend', error);
-        const inlineContent = (artifact.content || '').trim();
-        if (inlineContent) {
-          const mimeType = artifact.mime_type || this.mimeTypeFromArtifact(artifact);
-          this.saveBlobAsFile(new Blob([inlineContent], { type: mimeType }), artifact.path || artifact.label || 'artifact');
+        const inlineBlob = this.inlineArtifactBlob(artifact);
+        if (inlineBlob) {
+          this.saveBlobAsFile(inlineBlob, artifact.path || artifact.label || 'artifact');
           return;
         }
         window.open(url, '_blank', 'noopener');
@@ -1127,10 +1172,9 @@ export class ChatPageComponent {
       }
     }
 
-    const fallbackContent = (artifact.content || '').trim();
-    if (fallbackContent.trim()) {
-      const mimeType = artifact.mime_type || this.mimeTypeFromArtifact(artifact);
-      this.saveBlobAsFile(new Blob([fallbackContent], { type: mimeType }), artifact.path || artifact.label || 'artifact');
+    const fallbackBlob = this.inlineArtifactBlob(artifact);
+    if (fallbackBlob) {
+      this.saveBlobAsFile(fallbackBlob, artifact.path || artifact.label || 'artifact');
     }
   }
 
@@ -1158,7 +1202,7 @@ export class ChatPageComponent {
   }
 
   private async resolveArtifactText(artifact: OrchestrationArtifact): Promise<string> {
-    const existing = (artifact.content || '').trim();
+    const existing = this.inlineArtifactText(artifact);
     if (existing) {
       return existing;
     }
@@ -1178,8 +1222,76 @@ export class ChatPageComponent {
     }
   }
 
+  private inlineArtifactText(artifact: OrchestrationArtifact): string {
+    const content = (artifact.content || '').trim();
+    if (content) {
+      return content;
+    }
+    if (!this.isTextArtifact(artifact)) {
+      return '';
+    }
+    const bytes = this.decodeArtifactBase64(artifact.content_base64);
+    if (!bytes?.length) {
+      return '';
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private inlineArtifactBlob(artifact: OrchestrationArtifact): Blob | undefined {
+    const mimeType = artifact.mime_type || this.mimeTypeFromArtifact(artifact);
+    const content = (artifact.content || '').trim();
+    if (content) {
+      return new Blob([content], { type: mimeType });
+    }
+    const bytes = this.decodeArtifactBase64(artifact.content_base64);
+    return bytes?.length
+      ? new Blob([this.arrayBufferFromBytes(bytes)], { type: mimeType })
+      : undefined;
+  }
+
+  private arrayBufferFromBytes(bytes: Uint8Array): ArrayBuffer {
+    const buffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(buffer).set(bytes);
+    return buffer;
+  }
+
+  private decodeArtifactBase64(value?: string): Uint8Array | undefined {
+    let clean = (value || '').trim();
+    if (!clean) {
+      return undefined;
+    }
+    const commaIndex = clean.indexOf(',');
+    if (commaIndex >= 0 && clean.slice(0, commaIndex).toLowerCase().includes('base64')) {
+      clean = clean.slice(commaIndex + 1);
+    }
+    clean = clean.replace(/\s+/g, '');
+    if (!clean) {
+      return undefined;
+    }
+    const padding = clean.length % 4;
+    if (padding) {
+      clean += '='.repeat(4 - padding);
+    }
+    try {
+      const binary = atob(clean.replace(/-/g, '+').replace(/_/g, '/'));
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return bytes;
+    } catch (error) {
+      console.error('Failed to decode inline artifact base64', error);
+      return undefined;
+    }
+  }
+
   private isTextArtifact(artifact: OrchestrationArtifact): boolean {
-    const type = `${artifact.type || ''} ${artifact.mime_type || ''} ${artifact.path || ''}`.toLowerCase();
+    const type =
+      `${artifact.type || ''} ${artifact.mime_type || ''} ${artifact.path || ''}`.toLowerCase();
     return [
       'text',
       'html',
@@ -1272,7 +1384,12 @@ export class ChatPageComponent {
   }
 
   graphViewBox(layout?: MonitorGraphLayout): string {
-    const graphLayout = layout || this.createGraphLayout(this.activeMonitorHandoffs(), this.graphId(this.resolveGraphCenterName(), true));
+    const graphLayout =
+      layout ||
+      this.createGraphLayout(
+        this.activeMonitorHandoffs(),
+        this.graphId(this.resolveGraphCenterName(), true),
+      );
     const size = graphLayout.size / this.graphZoom;
     const origin = (graphLayout.size - size) / 2;
     return `${origin} ${origin} ${size} ${size}`;
@@ -1314,8 +1431,13 @@ export class ChatPageComponent {
       return [];
     }
 
-    return this.store.orchestrationEvents()
-      .filter((event) => this.graphId(event.from_agent || '', true) === selectedId || this.graphId(event.to_agent || '', true) === selectedId)
+    return this.store
+      .orchestrationEvents()
+      .filter(
+        (event) =>
+          this.graphId(event.from_agent || '', true) === selectedId ||
+          this.graphId(event.to_agent || '', true) === selectedId,
+      )
       .slice(-6)
       .reverse();
   }
@@ -1337,7 +1459,14 @@ export class ChatPageComponent {
   }
 
   artifactDisplayContent(artifact: OrchestrationArtifact): string {
-    return artifact.content || artifact.preview || artifact.purpose || artifact.download_url || artifact.path || '';
+    return (
+      artifact.content ||
+      artifact.preview ||
+      artifact.purpose ||
+      artifact.download_url ||
+      artifact.path ||
+      ''
+    );
   }
 
   artifactFileTitle(artifact: OrchestrationArtifact): string {
@@ -1367,7 +1496,12 @@ export class ChatPageComponent {
   }
 
   artifactSubtitle(artifact: OrchestrationArtifact): string {
-    const parts = [artifact.agent_name || artifact.role, artifact.type, artifact.mime_type, artifact.path].filter(Boolean);
+    const parts = [
+      artifact.agent_name || artifact.role,
+      artifact.type,
+      artifact.mime_type,
+      artifact.path,
+    ].filter(Boolean);
     return parts.join(' / ');
   }
 
@@ -1385,14 +1519,23 @@ export class ChatPageComponent {
     return `${size >= 10 || unit === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
   }
 
-  monitorGraph(): { nodes: MonitorGraphNode[]; edges: MonitorGraphEdge[]; layout: MonitorGraphLayout } {
+  monitorGraph(): {
+    nodes: MonitorGraphNode[];
+    edges: MonitorGraphEdge[];
+    layout: MonitorGraphLayout;
+  } {
     const events = this.store.orchestrationEvents();
     const agents = this.store.agents();
     const centerName = this.resolveGraphCenterName();
     const nodeMeta = new Map<string, MonitorNodeMeta>();
     const activeHandoffs = this.activeMonitorHandoffs(events);
 
-    const addNode = (name?: string, fallbackRole = 'agent', isHub = false, status: MonitorGraphStatus = 'idle') => {
+    const addNode = (
+      name?: string,
+      fallbackRole = 'agent',
+      isHub = false,
+      status: MonitorGraphStatus = 'idle',
+    ) => {
       const cleanName = this.normalizeGraphAgentName(name || '');
       if (!cleanName) {
         return;
@@ -1420,7 +1563,11 @@ export class ChatPageComponent {
     const layout = this.createGraphLayout(activeHandoffs, centerId);
     const positions = this.layoutGraphPositions(centerId, nodeMeta, activeHandoffs, layout);
     const nodes = [...nodeMeta.entries()]
-      .sort((a, b) => Number(b[0] === centerId) - Number(a[0] === centerId) || a[1].name.localeCompare(b[1].name))
+      .sort(
+        (a, b) =>
+          Number(b[0] === centerId) - Number(a[0] === centerId) ||
+          a[1].name.localeCompare(b[1].name),
+      )
       .map(([id, meta]) => {
         const position = positions.get(id) || { x: layout.center, y: layout.center };
         return this.createGraphNode(
@@ -1430,7 +1577,7 @@ export class ChatPageComponent {
           id === centerId ? 'idle' : meta.status,
           position.x,
           position.y,
-          meta.isHub
+          meta.isHub,
         );
       });
 
@@ -1469,7 +1616,8 @@ export class ChatPageComponent {
 
     for (const event of events) {
       if (event.kind === 'handoff' && event.from_agent && event.to_agent) {
-        const edgeKey = event.call_id || this.handoffKey(event.from_agent, event.to_agent, event.round);
+        const edgeKey =
+          event.call_id || this.handoffKey(event.from_agent, event.to_agent, event.round);
         if (this.isTerminalStatus(event.status)) {
           activeHandoffs.delete(edgeKey);
           continue;
@@ -1487,8 +1635,11 @@ export class ChatPageComponent {
       }
 
       if (event.kind === 'result') {
-        const edgeKey = event.call_id
-          || (event.from_agent && event.to_agent ? this.handoffKey(event.to_agent, event.from_agent, event.round) : '');
+        const edgeKey =
+          event.call_id ||
+          (event.from_agent && event.to_agent
+            ? this.handoffKey(event.to_agent, event.from_agent, event.round)
+            : '');
         if (edgeKey) {
           activeHandoffs.delete(edgeKey);
         }
@@ -1507,7 +1658,9 @@ export class ChatPageComponent {
     const maxRadius = firstRadius + (depth - 1) * ringGap;
     const size = Math.max(220, Math.ceil((maxRadius + padding) * 2));
     const ringCount = Math.max(3, depth);
-    const rings = Array.from({ length: ringCount }, (_, index) => Math.round((maxRadius * (index + 1)) / ringCount));
+    const rings = Array.from({ length: ringCount }, (_, index) =>
+      Math.round((maxRadius * (index + 1)) / ringCount),
+    );
 
     return {
       size,
@@ -1557,10 +1710,17 @@ export class ChatPageComponent {
     return Math.max(1, ...[...outgoing.keys()].map((nodeId) => walk(nodeId, new Set())));
   }
 
-  private layoutGraphPositions(centerId: string, nodeMeta: Map<string, MonitorNodeMeta>, handoffs: ActiveMonitorCall[], layout: MonitorGraphLayout): Map<string, { x: number; y: number }> {
+  private layoutGraphPositions(
+    centerId: string,
+    nodeMeta: Map<string, MonitorNodeMeta>,
+    handoffs: ActiveMonitorCall[],
+    layout: MonitorGraphLayout,
+  ): Map<string, { x: number; y: number }> {
     const center = layout.center;
     const maxRadius = layout.maxRadius;
-    const positions = new Map<string, { x: number; y: number }>([[centerId, { x: center, y: center }]]);
+    const positions = new Map<string, { x: number; y: number }>([
+      [centerId, { x: center, y: center }],
+    ]);
     const outgoing = new Map<string, string[]>();
 
     for (const handoff of handoffs) {
@@ -1569,12 +1729,19 @@ export class ChatPageComponent {
       const children = outgoing.get(fromId) || [];
       if (!children.includes(toId)) {
         children.push(toId);
-        children.sort((a, b) => (nodeMeta.get(a)?.name || a).localeCompare(nodeMeta.get(b)?.name || b));
+        children.sort((a, b) =>
+          (nodeMeta.get(a)?.name || a).localeCompare(nodeMeta.get(b)?.name || b),
+        );
         outgoing.set(fromId, children);
       }
     }
 
-    const placeChildren = (parentId: string, level: number, startAngle: number, endAngle: number) => {
+    const placeChildren = (
+      parentId: string,
+      level: number,
+      startAngle: number,
+      endAngle: number,
+    ) => {
       const children = (outgoing.get(parentId) || []).filter((id) => id !== centerId);
       if (!children.length) {
         return;
@@ -1586,9 +1753,10 @@ export class ChatPageComponent {
           return;
         }
 
-        const angle = children.length === 1
-          ? startAngle + span / 2
-          : startAngle + ((index + 0.5) * span) / children.length;
+        const angle =
+          children.length === 1
+            ? startAngle + span / 2
+            : startAngle + ((index + 0.5) * span) / children.length;
         const radius = Math.min(maxRadius, layout.firstRadius + level * layout.ringGap);
         positions.set(id, {
           x: center + Math.cos(angle) * radius,
@@ -1636,10 +1804,15 @@ export class ChatPageComponent {
   }
 
   private isTerminalStatus(status?: string): boolean {
-    return ['done', 'completed', 'error', 'skipped', 'cancelled', 'canceled'].includes((status || '').toLowerCase());
+    return ['done', 'completed', 'error', 'skipped', 'cancelled', 'canceled'].includes(
+      (status || '').toLowerCase(),
+    );
   }
 
-  private mergeGraphStatus(current: MonitorGraphStatus, next: MonitorGraphStatus): MonitorGraphStatus {
+  private mergeGraphStatus(
+    current: MonitorGraphStatus,
+    next: MonitorGraphStatus,
+  ): MonitorGraphStatus {
     const priority: Record<MonitorGraphStatus, number> = {
       idle: 0,
       done: 1,
@@ -1651,7 +1824,15 @@ export class ChatPageComponent {
     return priority[next] >= priority[current] ? next : current;
   }
 
-  private createGraphNode(id: string, name: string, role: string, status: MonitorGraphStatus, x: number, y: number, isHub: boolean): MonitorGraphNode {
+  private createGraphNode(
+    id: string,
+    name: string,
+    role: string,
+    status: MonitorGraphStatus,
+    x: number,
+    y: number,
+    isHub: boolean,
+  ): MonitorGraphNode {
     return {
       id,
       name,
@@ -1694,7 +1875,8 @@ export class ChatPageComponent {
   }
 
   private isScrollNearBottom(container: HTMLElement): boolean {
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
     return distanceFromBottom <= this.timelineAutoScrollThreshold;
   }
 
@@ -1771,7 +1953,7 @@ export class ChatPageComponent {
       value
         .split(',')
         .map((item) => item.trim().toLowerCase())
-        .filter(Boolean)
+        .filter(Boolean),
     );
   }
 
@@ -1794,9 +1976,10 @@ export class ChatPageComponent {
   private resolveGraphCenterName(): string {
     const events = this.store.orchestrationEvents();
     const selected = this.store.selectedAgent();
-    const eventHub = events.find((event) => event.kind === 'planning' && event.from_agent)?.from_agent
-      || events.find((event) => event.kind === 'synthesis' && event.from_agent)?.from_agent
-      || events.find((event) => event.from_agent)?.from_agent;
+    const eventHub =
+      events.find((event) => event.kind === 'planning' && event.from_agent)?.from_agent ||
+      events.find((event) => event.kind === 'synthesis' && event.from_agent)?.from_agent ||
+      events.find((event) => event.from_agent)?.from_agent;
 
     return selected?.name || eventHub || 'Parent';
   }
@@ -1807,7 +1990,11 @@ export class ChatPageComponent {
 
   private graphId(name: string, normalizeHub = false): string {
     const source = normalizeHub ? this.normalizeGraphAgentName(name) : name;
-    const normalized = source.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+    const normalized = source
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '-')
+      .replace(/^-|-$/g, '');
     return normalized || `agent-${this.hashString(name)}`;
   }
 
@@ -1815,12 +2002,12 @@ export class ChatPageComponent {
     const cleanName = (name || '').trim();
     const normalized = cleanName.toLowerCase().replace(/\s+/g, ' ');
     if (
-      normalized === 'hub'
-      || normalized === 'default hub'
-      || normalized === 'parent'
-      || normalized === 'hub main'
-      || normalized === 'hub-main'
-      || normalized === 'hub (main)'
+      normalized === 'hub' ||
+      normalized === 'default hub' ||
+      normalized === 'parent' ||
+      normalized === 'hub main' ||
+      normalized === 'hub-main' ||
+      normalized === 'hub (main)'
     ) {
       return this.resolveGraphCenterName();
     }

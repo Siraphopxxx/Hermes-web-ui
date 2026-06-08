@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -478,7 +479,7 @@ func (uc *ScheduledJobUseCase) completeRun(ctx context.Context, scheduled entity
 		_, err := uc.emailUseCase.SendEmail(ctx, SendEmailInput{
 			To:       to,
 			Subject:  subject,
-			TextBody: scheduledEmailBody(scheduled, orchestrationJob.Result, orchestrationJob.ID, orchestrationJob.ConversationID),
+			TextBody: scheduledEmailBody(scheduled, orchestrationJob.Result, orchestrationJob.ID, orchestrationJob.ConversationID, uc.publicBaseURL()),
 		})
 		if err != nil {
 			uc.failRun(run, scheduled.ID, err.Error(), orchestrationJob.ConversationID, orchestrationJob.ID, now)
@@ -658,11 +659,18 @@ func scheduleConversationTitle(name string) string {
 	return "Scheduled: " + name
 }
 
-func scheduledEmailBody(job entity.ScheduledJob, result string, orchestrationJobID string, conversationID string) string {
+func (uc *ScheduledJobUseCase) publicBaseURL() string {
+	if uc == nil || uc.chatUseCase == nil || uc.chatUseCase.artifactUseCase == nil {
+		return ""
+	}
+	return uc.chatUseCase.artifactUseCase.PublicBaseURL()
+}
+
+func scheduledEmailBody(job entity.ScheduledJob, result string, orchestrationJobID string, conversationID string, publicBaseURL string) string {
 	var builder strings.Builder
 	builder.WriteString(job.Name)
 	builder.WriteString("\n\n")
-	builder.WriteString(strings.TrimSpace(result))
+	builder.WriteString(rewriteArtifactDownloadLinks(strings.TrimSpace(result), publicBaseURL))
 	builder.WriteString("\n\n---\n")
 	builder.WriteString("Hermes scheduled job\n")
 	builder.WriteString("Schedule ID: ")
@@ -673,4 +681,20 @@ func scheduledEmailBody(job entity.ScheduledJob, result string, orchestrationJob
 	builder.WriteString(conversationID)
 	builder.WriteString("\n")
 	return builder.String()
+}
+
+var artifactDownloadLinkPattern = regexp.MustCompile(`(?i)(https?://[^\s)\]>"']+)?(/api/artifacts/[^/?#\s)\]>"']+/download)([?#][^\s)\]>"']*)?`)
+
+func rewriteArtifactDownloadLinks(text string, publicBaseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	if strings.TrimSpace(text) == "" || base == "" {
+		return text
+	}
+	return artifactDownloadLinkPattern.ReplaceAllStringFunc(text, func(match string) string {
+		parts := artifactDownloadLinkPattern.FindStringSubmatch(match)
+		if len(parts) < 4 {
+			return match
+		}
+		return base + parts[2] + parts[3]
+	})
 }

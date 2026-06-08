@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHermesDebugRequestRedactsAPIKeyAndNormalizesURL(t *testing.T) {
@@ -36,6 +37,27 @@ func TestHermesDebugRequestRedactsAPIKeyAndNormalizesURL(t *testing.T) {
 	}
 	if strings.Contains(string(data), "secret-key") {
 		t.Fatalf("debug request leaked API key: %s", string(data))
+	}
+}
+
+func TestHermesRepositoryUsesCallerDeadlineInsteadOfStaticHTTPTimeout(t *testing.T) {
+	repo := NewHermesRepository("http://example.test/", "secret-key", "model-x")
+	if repo.httpClient.Timeout != 0 {
+		t.Fatalf("http client timeout = %s, want caller context to control request deadline", repo.httpClient.Timeout)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	requestCtx, requestCancel := hermesRequestContext(ctx)
+	defer requestCancel()
+
+	deadline, ok := requestCtx.Deadline()
+	if !ok {
+		t.Fatal("request context lost caller deadline")
+	}
+	parentDeadline, _ := ctx.Deadline()
+	if !deadline.Equal(parentDeadline) {
+		t.Fatalf("deadline = %s, want caller deadline %s", deadline, parentDeadline)
 	}
 }
 

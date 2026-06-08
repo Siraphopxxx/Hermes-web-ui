@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +127,44 @@ func TestAgentConfigUsesDefaultsAndCapsOverrides(t *testing.T) {
 	}
 	if got.DelegationEnabled {
 		t.Fatal("DelegationEnabled = true, want false")
+	}
+
+	got = agentConfig(entity.Agent{TimeoutSeconds: 10_000_000})
+	if got.Timeout != maxOrchestrationJobTimeout {
+		t.Fatalf("huge TimeoutSeconds = %s, want capped %s", got.Timeout, maxOrchestrationJobTimeout)
+	}
+}
+
+func TestEffectiveAgentCallTimeoutUsesParentDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	got := effectiveAgentCallTimeout(ctx, maxOrchestrationJobTimeout)
+	if got <= 0 || got > 50*time.Millisecond {
+		t.Fatalf("effective timeout = %s, want within parent deadline", got)
+	}
+}
+
+func TestProviderTimeoutDoesNotReportRemainingJobDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), maxOrchestrationJobTimeout)
+	defer cancel()
+
+	uc := &ChatUseCase{}
+	_, err := uc.sendMessageWithTimeout(ctx, providerTimeoutAIService{}, []map[string]string{
+		{"role": "user", "content": "research"},
+	}, nil, maxOrchestrationJobTimeout, &aiCallAuditContext{Label: "Researcher direct task"})
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "provider request timed out before orchestration deadline") {
+		t.Fatalf("error = %q, want provider timeout classification", message)
+	}
+	if strings.Contains(message, "6h") || strings.Contains(message, "5h") {
+		t.Fatalf("provider timeout reported remaining job deadline: %q", message)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("provider timeout should not masquerade as orchestration deadline: %v", err)
 	}
 }
 
@@ -265,6 +304,7 @@ func TestArtifactTransferInstructionDefinesFileBus(t *testing.T) {
 		"local path is only useful after you upload it",
 		"content_base64",
 		"Do not include node_modules",
+		"Do not package ordinary research summaries",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("artifact transfer instruction missing %q:\n%s", want, got)
@@ -296,6 +336,27 @@ func TestDirectAgentTaskContractIncludesExactUploadURL(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("direct task contract missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestResearchSummaryPromptDiscouragesZipArtifacts(t *testing.T) {
+	uc := &ChatUseCase{artifactUseCase: NewArtifactUseCase(nil, nil, "http://backend.test")}
+	agent := entity.Agent{ID: "researcher-1", Name: "Researcher", Role: "researcher"}
+	task := orchestrationTask{
+		ID:      "research_news",
+		Purpose: "Find latest vulnerability news and summarize in Thai",
+		Prompt:  "Search sources and return a concise Thai summary with links and dates.",
+	}
+
+	got := joinMessageContent(directAgentMessages(agent, "Hub", 1, 1, "call-1", "root", "หาข่าวล่าสุดเกี่ยวกับช่องโหว่ แล้วสรุปภาษาไทย", task, "Empty.", uc.artifactTransferInstruction("conv-1", "call-1", 1)))
+	for _, want := range []string{
+		"artifact_strategy\":\"none|inline_content|multi_file_inline|zip_upload|binary_upload",
+		"Do not package ordinary research summaries",
+		"zip_upload only for generated projects",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("research prompt missing %q:\n%s", want, got)
 		}
 	}
 }
@@ -404,6 +465,66 @@ func TestFinalSynthesisArtifactGuidanceRequiresArtifactContent(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("final synthesis artifact guidance missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestRetrievalFailureIsNotConvertedToReportArtifact(t *testing.T) {
+	answer := "ไม่สามารถดึงข้อมูลช่องโหว่ล่าสุดได้เนื่องจากการเรียกใช้งานตัวแทนวิจัยหมดเวลา (timeout)"
+
+	got := enrichArtifactOutput(answer, "สรุปเป็น report.md")
+	if strings.Contains(got, `"artifacts"`) {
+		t.Fatalf("retrieval failure was converted to artifact envelope:\n%s", got)
+	}
+	if providerFailureFromOutput(got) == nil {
+		t.Fatalf("retrieval failure was not classified as provider/output failure:\n%s", got)
+	}
+}
+
+func TestFailureArtifactContentIsNotUsableDeliverable(t *testing.T) {
+	content := `{"artifacts":[{"path":"report.md","type":"markdown","content":"# Report\n\nไม่สามารถดึงข้อมูลล่าสุดได้เนื่องจาก timeout"}]}`
+	request := "หาข่าวล่าสุดแล้วสรุปเป็น report.md"
+
+	if finalArtifactAnswerHasInlineArtifact(content, request) {
+		t.Fatal("failure artifact content was accepted as final inline artifact")
+	}
+	if shouldFinishWithArtifactResults(request, []specialistResult{{Status: "done", Content: content}}) {
+		t.Fatal("failure artifact content satisfied deterministic artifact delivery")
+	}
+}
+
+func TestBase64MarkdownReportContentIsShownAsPrimaryDelivery(t *testing.T) {
+	report := "# รายงานช่องโหว่\n\n- Windows: อัปเดตแพตช์ล่าสุด\n- Linux: อัปเดต kernel\n- macOS: อัปเดตระบบ"
+	encoded := base64.StdEncoding.EncodeToString([]byte(report))
+	content := `{"status":"done","artifact_strategy":"inline_content","artifacts":[{"path":"vulnerability_report.md","type":"md","mime_type":"text/markdown","content_base64":"` + encoded + `"}]}`
+	request := "หาข่าวล่าสุดที่เกี่ยวกับช่องโหว่ของระบบปฏิบัติการ microsoft, Linux, mac os พร้อมบอกวิธีการแก้ไข สรุปภาษาไทย"
+
+	answer := fallbackFinalAnswer(request, []specialistResult{{
+		AgentName: "Researcher",
+		Role:      "researcher",
+		Purpose:   "Gather latest vulnerability news",
+		Content:   content,
+		Status:    "done",
+	}}, nil)
+
+	for _, want := range []string{"Generated file contents", "```markdown", "# รายงานช่องโหว่", "อัปเดต kernel"} {
+		if !strings.Contains(answer, want) {
+			t.Fatalf("answer missing %q:\n%s", want, answer)
+		}
+	}
+	for _, unwanted := range []string{"Debug / root-cause result", "Analysis result", "Team results"} {
+		if strings.Contains(answer, unwanted) {
+			t.Fatalf("answer contains unwanted metadata section %q:\n%s", unwanted, answer)
+		}
+	}
+}
+
+func TestSecurityNewsRequestDoesNotBecomeDebugIntent(t *testing.T) {
+	intent := detectDeliveryIntent("หาข่าวล่าสุดที่เกี่ยวกับช่องโหว่ พร้อมบอกวิธีการแก้ไขช่องโหว่นั้น")
+	if intent.Debug {
+		t.Fatal("security news request was classified as debug intent")
+	}
+	if !intent.Artifact {
+		t.Fatal("security news request should allow inline report delivery")
 	}
 }
 
@@ -2706,6 +2827,24 @@ func (s *recordingAIService) StreamMessage(messages []map[string]string) (io.Rea
 }
 
 func (s *recordingAIService) StreamMessageContext(ctx context.Context, messages []map[string]string) (io.ReadCloser, error) {
+	return nil, errors.New("stream unsupported")
+}
+
+type providerTimeoutAIService struct{}
+
+func (s providerTimeoutAIService) SendMessage(messages []map[string]string) (string, error) {
+	return s.SendMessageContext(context.Background(), messages)
+}
+
+func (s providerTimeoutAIService) SendMessageContext(ctx context.Context, messages []map[string]string) (string, error) {
+	return "", context.DeadlineExceeded
+}
+
+func (s providerTimeoutAIService) StreamMessage(messages []map[string]string) (io.ReadCloser, error) {
+	return s.StreamMessageContext(context.Background(), messages)
+}
+
+func (s providerTimeoutAIService) StreamMessageContext(ctx context.Context, messages []map[string]string) (io.ReadCloser, error) {
 	return nil, errors.New("stream unsupported")
 }
 

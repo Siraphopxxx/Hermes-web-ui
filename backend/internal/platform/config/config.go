@@ -60,7 +60,7 @@ func Load() *Config {
 		CORSAllowOrigins:     getEnv("CORS_ALLOW_ORIGINS", "http://localhost:4200"),
 		AdminToken:           getEnv("ADMIN_TOKEN", ""),
 		OrchestrationWorkers: getEnvInt("ORCHESTRATION_WORKERS", 2),
-		ArtifactStorageDir:   getEnv("ARTIFACT_STORAGE_DIR", "artifacts"),
+		ArtifactStorageDir:   getEnv("ARTIFACT_STORAGE_DIR", ".artifacts"),
 		PublicBaseURL:        getEnv("PUBLIC_BASE_URL", "http://localhost:3000"),
 		SMTPHost:             getEnv("SMTP_HOST", ""),
 		SMTPPort:             getEnvInt("SMTP_PORT", 587),

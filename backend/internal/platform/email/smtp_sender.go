@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -161,8 +162,12 @@ func (s *SMTPSender) buildMessage(message service.EmailMessage) ([]byte, error) 
 		boundary := fmt.Sprintf("hermes-%d", time.Now().UnixNano())
 		writeHeader(writer, "Content-Type", fmt.Sprintf("multipart/alternative; boundary=%q", boundary))
 		_, _ = writer.WriteString("\r\n")
-		writePart(writer, boundary, "text/plain; charset=UTF-8", textBody)
-		writePart(writer, boundary, "text/html; charset=UTF-8", htmlBody)
+		if err := writePart(writer, boundary, "text/plain; charset=UTF-8", textBody); err != nil {
+			return nil, err
+		}
+		if err := writePart(writer, boundary, "text/html; charset=UTF-8", htmlBody); err != nil {
+			return nil, err
+		}
 		_, _ = writer.WriteString("--" + boundary + "--\r\n")
 	} else {
 		contentType := "text/plain; charset=UTF-8"
@@ -172,9 +177,11 @@ func (s *SMTPSender) buildMessage(message service.EmailMessage) ([]byte, error) 
 			body = htmlBody
 		}
 		writeHeader(writer, "Content-Type", contentType)
-		writeHeader(writer, "Content-Transfer-Encoding", "8bit")
+		writeHeader(writer, "Content-Transfer-Encoding", "quoted-printable")
 		_, _ = writer.WriteString("\r\n")
-		_, _ = writer.WriteString(normalizeNewlines(body))
+		if err := writeQuotedPrintableBody(writer, body); err != nil {
+			return nil, err
+		}
 	}
 	if err := writer.Flush(); err != nil {
 		return nil, err
@@ -211,13 +218,25 @@ func writeHeader(writer *bufio.Writer, key string, value string) {
 	_, _ = writer.WriteString(key + ": " + value + "\r\n")
 }
 
-func writePart(writer *bufio.Writer, boundary string, contentType string, body string) {
+func writePart(writer *bufio.Writer, boundary string, contentType string, body string) error {
 	_, _ = writer.WriteString("--" + boundary + "\r\n")
 	writeHeader(writer, "Content-Type", contentType)
-	writeHeader(writer, "Content-Transfer-Encoding", "8bit")
+	writeHeader(writer, "Content-Transfer-Encoding", "quoted-printable")
 	_, _ = writer.WriteString("\r\n")
-	_, _ = writer.WriteString(normalizeNewlines(body))
+	if err := writeQuotedPrintableBody(writer, body); err != nil {
+		return err
+	}
 	_, _ = writer.WriteString("\r\n")
+	return nil
+}
+
+func writeQuotedPrintableBody(writer *bufio.Writer, body string) error {
+	qp := quotedprintable.NewWriter(writer)
+	if _, err := qp.Write([]byte(normalizeNewlines(body))); err != nil {
+		_ = qp.Close()
+		return err
+	}
+	return qp.Close()
 }
 
 func formatAddress(name string, address string) string {
